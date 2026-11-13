@@ -829,7 +829,14 @@ impl Monitor {
     /// war oder der Alarm aktiv/gehalten ist (Stecker 2 ist oft unbelegt).
     pub fn show_fault(&self, f: Fault) -> bool {
         let st = self.fault(f);
-        f != Fault::Alarm2 || self.used[1] || st.active || st.latched
+        // Alarm eines Steckers nur, wenn er belegt ist (oder der Alarm ansteht).
+        // Ist noch keiner belegt, bleibt Stecker 1 als Platzhalter sichtbar.
+        let used = match f {
+            Fault::Alarm1 => self.used[0] || !self.used[1],
+            Fault::Alarm2 => self.used[1],
+            _ => true,
+        };
+        used || st.active || st.latched
     }
 
     pub fn fault(&self, f: Fault) -> FaultState {
@@ -987,6 +994,30 @@ mod tests {
         m.update(Some(&snap([7.0; 6], [5.0; 6])), &cfg);
         m.update(Some(&snap([7.0; 6], [0.0; 6])), &cfg);
         assert!(m.show_fault(Fault::Alarm2));
+    }
+
+    #[test]
+    fn alarm_s1_hidden_when_only_connector2_used() {
+        let cfg = Config::default();
+        let mut m = Monitor::default();
+        // noch nichts belegt: Stecker 1 als Platzhalter
+        m.update(Some(&snap([0.0; 6], [0.0; 6])), &cfg);
+        assert!(m.show_fault(Fault::Alarm1) && !m.show_fault(Fault::Alarm2));
+        // nur Stecker 2 belegt
+        m.update(Some(&snap([0.0; 6], [5.0; 6])), &cfg);
+        assert!(!m.show_fault(Fault::Alarm1) && m.show_fault(Fault::Alarm2));
+        // Alarm von Stecker 1 wird trotzdem angezeigt
+        let mut s = snap([0.0; 6], [5.0; 6]);
+        s.vals[idx::ALARM0] = Some(1.0);
+        m.update(Some(&s), &cfg);
+        assert!(m.show_fault(Fault::Alarm1));
+        m.update(Some(&snap([0.0; 6], [5.0; 6])), &cfg);
+        m.clear_faults();
+        assert!(!m.show_fault(Fault::Alarm1));
+        // Stecker 1 einmal belegt -> bleibt sichtbar
+        m.update(Some(&snap([5.0; 6], [5.0; 6])), &cfg);
+        m.update(Some(&snap([0.0; 6], [5.0; 6])), &cfg);
+        assert!(m.show_fault(Fault::Alarm1));
     }
 
     #[test]
