@@ -123,6 +123,7 @@ pub struct Texts {
     pub menu_log_open: &'static str,
     pub menu_tray: &'static str,
     pub menu_autostart: &'static str,
+    pub menu_autostart_min: &'static str,
     pub menu_minimal: &'static str,
     pub menu_exit: &'static str,
 
@@ -220,6 +221,7 @@ static DE: Texts = Texts {
     menu_log_open: "Ordner öffnen",
     menu_tray: "In den Infobereich minimieren",
     menu_autostart: "Mit Windows starten",
+    menu_autostart_min: "Minimiert starten",
     menu_minimal: "Minimalansicht	M",
     menu_exit: "Beenden",
     btn_minimize: "Minimieren",
@@ -323,6 +325,7 @@ static EN: Texts = Texts {
     menu_log_open: "Open folder",
     menu_tray: "Minimize to notification area",
     menu_autostart: "Start with Windows",
+    menu_autostart_min: "Start minimized",
     menu_minimal: "Minimal view	M",
     menu_exit: "Exit",
     btn_minimize: "Minimize",

@@ -1,9 +1,10 @@
 //! PinGuard – kompakter 12V-2x6-/PSU-Monitor für das MSI MPG Ai1300TS.
 //!
 //! Win32-Fenster ohne Rahmen, GDI/GDI+-Zeichnen nur bei neuen Daten.
-//! Aufruf: `pinguard.exe [--mock] [--topmost]`
-//!   --mock     Fake-Daten statt Afterburner (--mock2: beide Stecker belegt)
-//!   --topmost  immer im Vordergrund (wird auch über das Kontextmenü gemerkt)
+//! Aufruf: `pinguard.exe [--mock] [--topmost] [--minimized]`
+//!   --mock       Fake-Daten statt Afterburner (--mock2: beide Stecker belegt)
+//!   --topmost    immer im Vordergrund (wird auch über das Kontextmenü gemerkt)
+//!   --minimized  minimiert starten (Autostart mit „Minimiert starten“)
 
 #![windows_subsystem = "windows"]
 
@@ -56,6 +57,7 @@ const CMD_LOG_OPEN: usize = 11;
 const CMD_TRAY: usize = 12;
 const CMD_AUTOSTART: usize = 13;
 const CMD_MINIMAL: usize = 14;
+const CMD_AUTOSTART_MIN: usize = 15;
 const CLASS: PCWSTR = w!("PinGuardWindow");
 
 struct App {
@@ -428,8 +430,16 @@ unsafe fn show_menu(hwnd: HWND, app: &mut App, mut pt: POINT) {
     let tray_on = if app.settings.tray { MF_CHECKED } else { MF_UNCHECKED };
     append(menu, MF_STRING | tray_on, CMD_TRAY, tx.menu_tray);
     // Zustand aus der Registry, nicht aus der INI
-    let auto_on = if autostart::is_enabled() { MF_CHECKED } else { MF_UNCHECKED };
+    let auto = autostart::state();
+    let auto_on = if auto.is_some() { MF_CHECKED } else { MF_UNCHECKED };
     append(menu, MF_STRING | auto_on, CMD_AUTOSTART, tx.menu_autostart);
+    // Nur bei aktivem Autostart wählbar
+    let min_flags = match auto {
+        Some(true) => MF_CHECKED,
+        Some(false) => MF_UNCHECKED,
+        None => MF_UNCHECKED | MF_GRAYED,
+    };
+    append(menu, MF_STRING | min_flags, CMD_AUTOSTART_MIN, tx.menu_autostart_min);
     // Untermenü Sprache; wird mit dem Hauptmenü zerstört.
     if let Ok(sub) = CreatePopupMenu() {
         for (i, name) in [tx.menu_lang_auto, i18n::NAME_DE, i18n::NAME_EN].iter().enumerate() {
@@ -496,7 +506,12 @@ unsafe fn show_menu(hwnd: HWND, app: &mut App, mut pt: POINT) {
             app.sync_tray();
         }
         CMD_AUTOSTART => {
-            let _ = autostart::set(!autostart::is_enabled());
+            let _ = autostart::set(if autostart::state().is_some() { None } else { Some(false) });
+        }
+        CMD_AUTOSTART_MIN => {
+            if let Some(min) = autostart::state() {
+                let _ = autostart::set(Some(!min));
+            }
         }
         CMD_LOG_RECORD => {
             app.settings.event_log = !app.settings.event_log;
@@ -746,6 +761,10 @@ fn main() -> Result<()> {
         // Nur eine Instanz: vorhandenes Fenster nach vorne holen.
         let _mutex = CreateMutexW(None, true, w!("Local\\PinGuard_SingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            // Ein minimierter Start (Autostart) holt das Fenster nicht nach vorne.
+            if has(autostart::ARG_MINIMIZED) {
+                return Ok(());
+            }
             if let Ok(h) = FindWindowW(CLASS, None) {
                 let _ = ShowWindow(h, SW_RESTORE);
                 let _ = SetForegroundWindow(h);
@@ -834,7 +853,10 @@ fn main() -> Result<()> {
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
 
         SetTimer(hwnd, TIMER_ID, period, None);
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        // Minimiert: WM_SIZE blendet das Fenster mit Tray-Symbol zusätzlich
+        // aus der Taskleiste aus.
+        let show = if has(autostart::ARG_MINIMIZED) { SW_SHOWMINNOACTIVE } else { SW_SHOWNOACTIVATE };
+        let _ = ShowWindow(hwnd, show);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

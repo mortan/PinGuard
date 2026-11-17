@@ -138,7 +138,11 @@ Note: PSU power is the DC output power. The draw from the wall is roughly PSU po
 - **Click the status line or the connection dot:** clear latched alarms.
 - **Double-click:** reset the peaks.
 - **Right-click:** menu with reset, *Limits and alarms …*, *Minimal view*, *Always on top*,
-  *Minimize to notification area*, *Start with Windows*, *Language*, *Event log* and *Exit*.
+  *Minimize to notification area*, *Start with Windows*, *Start minimized*, *Language*,
+  *Event log* and *Exit*.
+- **Start minimized:** available while *Start with Windows* is on. PinGuard then starts
+  minimized with Windows, or only as the notification area icon if *Minimize to notification
+  area* is on. Starting it by hand still opens the window.
 - Only one instance runs. Starting it again brings the existing window to the front.
 
 ### Minimal view
