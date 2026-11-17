@@ -1,8 +1,9 @@
 //! „Mit Windows starten“ über `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`,
-//! Wert `PinGuard` = Pfad der laufenden EXE in Anführungszeichen. Der Zustand
-//! wird bei Bedarf aus der Registry gelesen und nicht in der INI gespeichert.
+//! Wert `PinGuard` = Pfad der laufenden EXE in Anführungszeichen, optional
+//! gefolgt von `--minimized` („Minimiert starten“). Der Zustand wird bei Bedarf
+//! aus der Registry gelesen und nicht in der INI gespeichert.
 //!
-//! Tests prüfen nur die reinen Funktionen (`command`, `matches`); die
+//! Tests prüfen nur die reinen Funktionen (`command`, `parse`); die
 //! Registry wird in Tests weder gelesen noch geschrieben.
 
 use std::path::Path;
@@ -13,18 +14,33 @@ use windows::Win32::System::Registry::*;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const VALUE: PCWSTR = w!("PinGuard");
 
+/// Argument für den minimierten Start.
+pub const ARG_MINIMIZED: &str = "--minimized";
+
 /// Kommandozeile für den Run-Schlüssel: Pfad in Anführungszeichen (Pfade mit
-/// Leerzeichen), ohne weitere Argumente.
-pub fn command(exe: &Path) -> String {
-    format!("\"{}\"", exe.display())
+/// Leerzeichen), bei Bedarf gefolgt von `--minimized`.
+pub fn command(exe: &Path, minimized: bool) -> String {
+    let arg = if minimized { format!(" {ARG_MINIMIZED}") } else { String::new() };
+    format!("\"{}\"{arg}", exe.display())
 }
 
-/// Zeigt der eingetragene Wert auf diese EXE? Groß-/Kleinschreibung und
-/// fehlende Anführungszeichen spielen keine Rolle.
-pub fn matches(value: &str, exe: &Path) -> bool {
+/// Zeigt der eingetragene Wert auf diese EXE? Liefert dann, ob minimiert
+/// gestartet wird. Groß-/Kleinschreibung und fehlende Anführungszeichen
+/// spielen keine Rolle.
+pub fn parse(value: &str, exe: &Path) -> Option<bool> {
     let v = value.trim();
-    let v = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v);
-    v.eq_ignore_ascii_case(&exe.display().to_string())
+    let (path, args) = match v.strip_prefix('"') {
+        Some(q) => q.split_once('"')?,
+        // Ohne Anführungszeichen: Argument am Ende abtrennen
+        None => match v.strip_suffix(ARG_MINIMIZED) {
+            Some(p) if p.ends_with(' ') => (p, ARG_MINIMIZED),
+            _ => (v, ""),
+        },
+    };
+    if !path.trim().eq_ignore_ascii_case(&exe.display().to_string()) {
+        return None;
+    }
+    Some(args.split_whitespace().any(|a| a.eq_ignore_ascii_case(ARG_MINIMIZED)))
 }
 
 /// Aktueller Wert `PinGuard` im Run-Schlüssel, falls vorhanden.
@@ -42,20 +58,22 @@ fn read() -> Option<String> {
     }
 }
 
-/// Startet PinGuard mit Windows (Eintrag zeigt auf die laufende EXE)?
-pub fn is_enabled() -> bool {
+/// Autostart-Zustand: `None` = aus (oder zeigt nicht auf die laufende EXE),
+/// sonst `Some(minimiert)`.
+pub fn state() -> Option<bool> {
     match (read(), std::env::current_exe()) {
-        (Some(v), Ok(exe)) => matches(&v, &exe),
-        _ => false,
+        (Some(v), Ok(exe)) => parse(&v, &exe),
+        _ => None,
     }
 }
 
-/// Eintrag setzen (auf die laufende EXE) bzw. entfernen. Liefert Erfolg.
-pub fn set(on: bool) -> bool {
+/// Eintrag setzen (auf die laufende EXE, `Some(minimiert)`) bzw. entfernen
+/// (`None`). Liefert Erfolg.
+pub fn set(state: Option<bool>) -> bool {
     unsafe {
-        if on {
+        if let Some(minimized) = state {
             let Ok(exe) = std::env::current_exe() else { return false };
-            let data: Vec<u16> = command(&exe).encode_utf16().chain(std::iter::once(0)).collect();
+            let data: Vec<u16> = command(&exe, minimized).encode_utf16().chain(std::iter::once(0)).collect();
             let bytes = (data.len() * 2) as u32;
             RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, VALUE, REG_SZ.0, Some(data.as_ptr() as *const _), bytes) == ERROR_SUCCESS
         } else {
@@ -72,11 +90,15 @@ mod tests {
     #[test]
     fn command_line() {
         let exe = PathBuf::from(r"C:\Program Files\PinGuard\pinguard.exe");
-        assert_eq!(command(&exe), r#""C:\Program Files\PinGuard\pinguard.exe""#);
-        assert!(matches(&command(&exe), &exe));
-        assert!(matches(r#""c:\program files\pinguard\PINGUARD.EXE""#, &exe));
-        assert!(matches(r"C:\Program Files\PinGuard\pinguard.exe ", &exe));
-        assert!(!matches(r#""C:\Tools\pinguard.exe""#, &exe));
-        assert!(!matches("", &exe));
+        assert_eq!(command(&exe, false), r#""C:\Program Files\PinGuard\pinguard.exe""#);
+        assert_eq!(command(&exe, true), r#""C:\Program Files\PinGuard\pinguard.exe" --minimized"#);
+        assert_eq!(parse(&command(&exe, false), &exe), Some(false));
+        assert_eq!(parse(&command(&exe, true), &exe), Some(true));
+        assert_eq!(parse(r#""c:\program files\pinguard\PINGUARD.EXE""#, &exe), Some(false));
+        assert_eq!(parse(r"C:\Program Files\PinGuard\pinguard.exe ", &exe), Some(false));
+        assert_eq!(parse(r"C:\Program Files\PinGuard\pinguard.exe --minimized", &exe), Some(true));
+        assert_eq!(parse(r#""C:\Tools\pinguard.exe""#, &exe), None);
+        assert_eq!(parse(r#""C:\Tools\pinguard.exe" --minimized"#, &exe), None);
+        assert_eq!(parse("", &exe), None);
     }
 }
