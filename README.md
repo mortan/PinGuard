@@ -92,8 +92,8 @@ Both work side by side.
 If an alarm fires, shut the PC down and check that the 12V-2x6 connector is fully seated and the
 cable is undamaged.
 
-If Afterburner isn't running or publishes no PSU values, PinGuard shows a notice and connects
-automatically as soon as the data is there.
+If Afterburner isn't running, has stopped updating its values or publishes no PSU values, PinGuard
+shows a notice and connects automatically as soon as the data is there.
 
 ## Installation
 

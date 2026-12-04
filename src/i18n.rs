@@ -160,6 +160,7 @@ pub struct Texts {
     pub lbl_fan: &'static str,
     // Hinweise bei fehlenden Daten
     pub waiting: &'static str,
+    pub frozen: &'static str,
     pub no_psu: &'static str,
     pub enable_plugin: &'static str,
 
@@ -247,6 +248,7 @@ static DE: Texts = Texts {
     lbl_temp: "Temp.",
     lbl_fan: "Lüfter",
     waiting: "warte auf Daten …",
+    frozen: "Werte eingefroren – neu starten",
     no_psu: "Keine PSU-Daten",
     enable_plugin: "PSU-Plugin in Afterburner aktivieren",
 
@@ -351,6 +353,7 @@ static EN: Texts = Texts {
     lbl_temp: "Temp.",
     lbl_fan: "Fan",
     waiting: "waiting for data …",
+    frozen: "values frozen – restart it",
     no_psu: "No PSU data",
     enable_plugin: "Enable PSU plugin in Afterburner",
 
@@ -430,6 +433,11 @@ fn pick(de: String, en: String) -> String {
 /// Hinweis, wenn die Datenquelle nicht läuft.
 pub fn not_running(source: &str) -> String {
     pick(format!("{source} läuft nicht"), format!("{source} not running"))
+}
+
+/// Hinweis, wenn die Datenquelle läuft, aber keine neuen Werte mehr liefert.
+pub fn not_responding(source: &str) -> String {
+    pick(format!("{source} reagiert nicht"), format!("{source} not responding"))
 }
 
 /// Statuszeile: Netzteil-Alarm von Stecker `n` (1-basiert).
@@ -678,9 +686,11 @@ mod tests {
         set_lang(Lang::De);
         assert_eq!(t().chips[2], "ÜBERSTROM");
         assert_eq!(not_running("Afterburner"), "Afterburner läuft nicht");
+        assert_eq!(not_responding("Afterburner"), "Afterburner reagiert nicht");
         set_lang(Lang::En);
         assert_eq!(t().chips[2], "OVERCURRENT");
         assert_eq!(not_running("Afterburner"), "Afterburner not running");
+        assert_eq!(not_responding("Afterburner"), "Afterburner not responding");
         // Englische Tabelle ohne Umlaute/ß (Hinweis auf vergessene Übersetzung)
         let all = [EN.chips.as_slice(), EN.limit_rows.as_slice(), EN.fault_titles.as_slice(), EN.metric_titles.as_slice()].concat();
         assert!(all.iter().all(|s| !s.contains(['ä', 'ö', 'ü', 'Ä', 'Ö', 'Ü', 'ß'])));

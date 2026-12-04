@@ -549,6 +549,7 @@ pub fn tray_tip(v: &View) -> String {
         },
         Reading::NoPsu => s += t().no_psu,
         Reading::Offline => s += &i18n::not_running(v.source_name),
+        Reading::Stalled => s += &i18n::not_responding(v.source_name),
     }
     let active: Vec<&str> = FAULTS.iter().filter(|f| **f != Fault::NoData && v.monitor.fault(**f).active).map(|f| t().chips[*f as usize]).collect();
     if !active.is_empty() {
@@ -883,6 +884,7 @@ impl Painter<'_> {
         let hint = match v.reading {
             Reading::Data(_) => None,
             Reading::Offline => Some((i18n::not_running(v.source_name), t().waiting)),
+            Reading::Stalled => Some((i18n::not_responding(v.source_name), t().frozen)),
             Reading::NoPsu => Some((t().no_psu.to_string(), t().enable_plugin)),
         };
         if let Some((l1, l2)) = hint {
@@ -1575,6 +1577,9 @@ mod tests {
         let mon = Monitor::default();
         let v = View { reading: &off, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
         assert_eq!(tray_tip(&v), "PinGuard\nTest not running");
+        let stalled = Reading::Stalled;
+        let v = View { reading: &stalled, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        assert_eq!(tray_tip(&v), "PinGuard\nTest not responding");
         assert!(tray_tip(&v).encode_utf16().count() < 128);
     }
 
@@ -1693,6 +1698,18 @@ mod tests {
             for l in [i18n::Lang::De, i18n::Lang::En] {
                 i18n::set_lang(l);
                 assert!(width(t().no_data, F::Tiny) <= 55.0);
+            }
+            // Hinweis bei fehlenden Daten: Feld 14 … 198 über dem Balken-Panel
+            for l in [i18n::Lang::De, i18n::Lang::En] {
+                i18n::set_lang(l);
+                for s in [i18n::not_running("Afterburner"), i18n::not_responding("Afterburner"), t().no_psu.to_string()] {
+                    let w = width(&s, F::Msg);
+                    assert!(w + 8.0 <= 184.0, "Hinweis {s} zu breit ({w})");
+                }
+                for s in [t().waiting, t().frozen, t().enable_plugin] {
+                    let w = width(s, F::Label);
+                    assert!(w + 8.0 <= 184.0, "Hinweis {s} zu breit ({w})");
+                }
             }
             // Label-Bereich: x + 9 … x + 60
             for (d, e) in de_labels.iter().zip(en_labels) {

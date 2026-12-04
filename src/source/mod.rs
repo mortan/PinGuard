@@ -13,8 +13,11 @@ pub enum Reading {
     Data(PsuSnapshot),
     /// Quelle erreichbar (Afterburner läuft), aber keine PSU-Werte vorhanden.
     NoPsu,
-    /// Quelle nicht erreichbar (Afterburner läuft nicht / hängt).
+    /// Quelle nicht erreichbar (Afterburner läuft nicht).
     Offline,
+    /// Quelle ist da, liefert aber keine neuen Werte mehr (Afterburner hängt:
+    /// Section vorhanden, Zeitstempel steht).
+    Stalled,
 }
 
 pub trait PsuSource {
