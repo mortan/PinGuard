@@ -213,6 +213,11 @@ pub struct MahmSource {
     next_retry: u64,
     last_time: i32,
     last_change: u64,
+    /// Zeitstempel, bei dem die Quelle als hängend erkannt wurde. Solange die
+    /// Section noch genau diesen Stand zeigt, gilt sie weiter als hängend –
+    /// sonst würden die eingefrorenen Werte nach jedem Neuverbinden wieder
+    /// 10 s lang als aktuell angezeigt.
+    stalled_at: Option<i32>,
 }
 
 impl MahmSource {
@@ -222,20 +227,35 @@ impl MahmSource {
     /// zum Testen der Wiederverbindung mit einer simulierten Section).
     pub fn new(name: &str) -> Self {
         let name = name.encode_utf16().chain(Some(0)).collect();
-        MahmSource { name, map: None, index: None, next_retry: 0, last_time: 0, last_change: 0 }
+        MahmSource { name, map: None, index: None, next_retry: 0, last_time: 0, last_change: 0, stalled_at: None }
     }
 
     fn disconnect(&mut self, now: u64, retry_in: u64) -> Reading {
         self.map = None;
         self.index = None;
         self.next_retry = now + retry_in;
-        Reading::Offline
+        self.down()
+    }
+
+    /// Meldung ohne Verbindung: hängend, solange der eingefrorene Stand gemerkt ist.
+    fn down(&self) -> Reading {
+        if self.stalled_at.is_some() {
+            Reading::Stalled
+        } else {
+            Reading::Offline
+        }
+    }
+
+    /// Die Quelle ist wirklich weg (keine Section / ungültiger Header).
+    fn gone(&mut self, now: u64) -> Reading {
+        self.stalled_at = None;
+        self.disconnect(now, RETRY_MS)
     }
 
     fn poll_at(&mut self, now: u64, depth: u8) -> Reading {
         if self.map.is_none() {
             if now < self.next_retry {
-                return Reading::Offline;
+                return self.down();
             }
             match Mapping::open(&self.name) {
                 Some(m) => {
@@ -243,15 +263,15 @@ impl MahmSource {
                     self.last_time = i32::MIN;
                     self.last_change = now;
                 }
-                None => return self.disconnect(now, RETRY_MS),
+                None => return self.gone(now),
             }
         }
         let m = self.map.as_ref().unwrap();
         let b = m.bytes();
-        let Some(h) = parse_header(b) else { return self.disconnect(now, RETRY_MS) };
+        let Some(h) = parse_header(b) else { return self.gone(now) };
         if !h.plausible() {
             // 0xDEAD: Afterburner beendet sich gerade.
-            return self.disconnect(now, RETRY_MS);
+            return self.gone(now);
         }
         if h.total_size() != m.len {
             // Anzahl der Quellen geändert: neu mappen.
@@ -259,12 +279,18 @@ impl MahmSource {
             self.index = None;
             return if depth == 0 { self.poll_at(now, 1) } else { self.disconnect(now, RETRY_MS) };
         }
+        if self.stalled_at == Some(h.time) {
+            // Nach dem Neuverbinden immer noch derselbe eingefrorene Stand.
+            return self.disconnect(now, RETRY_MS);
+        }
+        self.stalled_at = None;
         if h.time != self.last_time {
             self.last_time = h.time;
             self.last_change = now;
         } else if now - self.last_change > STALE_MS {
             // Zeitstempel steht: Afterburner wurde hart beendet oder hängt.
             // Mapping freigeben, damit die Section verschwinden kann.
+            self.stalled_at = Some(h.time);
             return self.disconnect(now, RETRY_MS);
         }
 
@@ -376,6 +402,77 @@ mod tests {
         b[0..4].copy_from_slice(&0xDEADu32.to_le_bytes());
         assert!(!parse_header(&b).unwrap().plausible());
         assert!(parse_header(&b[..10]).is_none());
+    }
+
+    /// Echte benannte Section mit simuliertem Afterburner-Inhalt.
+    struct Section {
+        handle: HANDLE,
+        view: MEMORY_MAPPED_VIEW_ADDRESS,
+        name: String,
+    }
+
+    impl Section {
+        fn new(tag: &str, content: &[u8]) -> Section {
+            use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
+            use windows::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_WRITE, PAGE_READWRITE};
+            let name = format!("PinGuardTest_{}_{}", std::process::id(), tag);
+            let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+            unsafe {
+                let handle =
+                    CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, content.len() as u32, PCWSTR(wide.as_ptr())).unwrap();
+                let view = MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, content.len());
+                assert!(!view.Value.is_null());
+                std::ptr::copy_nonoverlapping(content.as_ptr(), view.Value as *mut u8, content.len());
+                Section { handle, view, name }
+            }
+        }
+
+        fn put_u32(&self, o: usize, v: u32) {
+            unsafe { std::ptr::copy_nonoverlapping(v.to_le_bytes().as_ptr(), (self.view.Value as *mut u8).add(o), 4) }
+        }
+    }
+
+    impl Drop for Section {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = UnmapViewOfFile(self.view);
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+
+    #[test]
+    fn frozen_timestamp_stays_stalled_across_reconnects() {
+        let sec = Section::new("stall", &build(&[("PSU power", "W", 600.0, 0)]));
+        let mut src = MahmSource::new(&sec.name);
+        assert!(matches!(src.poll_at(0, 0), Reading::Data(_)));
+        assert!(matches!(src.poll_at(STALE_MS, 0), Reading::Data(_)));
+        // Zeitstempel steht länger als 10 s: hängend, nicht "läuft nicht"
+        let t = STALE_MS + 1;
+        assert_eq!(src.poll_at(t, 0), Reading::Stalled);
+        assert_eq!(src.poll_at(t + RETRY_MS - 1, 0), Reading::Stalled);
+        // Neuverbinden findet denselben Stand: die alten Werte gelten nicht als frisch
+        assert_eq!(src.poll_at(t + RETRY_MS, 0), Reading::Stalled);
+        assert_eq!(src.poll_at(t + 2 * RETRY_MS, 0), Reading::Stalled);
+        assert_eq!(src.poll_at(t + 20 * RETRY_MS, 0), Reading::Stalled);
+        // Zeitstempel läuft wieder: Daten
+        sec.put_u32(20, 1235);
+        assert!(matches!(src.poll_at(t + 21 * RETRY_MS, 0), Reading::Data(_)));
+        // Afterburner beendet sich (0xDEAD), danach ist die Section weg
+        sec.put_u32(0, 0xDEAD);
+        assert_eq!(src.poll_at(t + 22 * RETRY_MS, 0), Reading::Offline);
+        drop(sec);
+        assert_eq!(src.poll_at(t + 23 * RETRY_MS, 0), Reading::Offline);
+    }
+
+    #[test]
+    fn stalled_source_that_disappears_is_offline() {
+        let sec = Section::new("gone", &build(&[("PSU power", "W", 600.0, 0)]));
+        let mut src = MahmSource::new(&sec.name);
+        assert!(matches!(src.poll_at(0, 0), Reading::Data(_)));
+        assert_eq!(src.poll_at(STALE_MS + 1, 0), Reading::Stalled);
+        drop(sec);
+        assert_eq!(src.poll_at(STALE_MS + 1 + RETRY_MS, 0), Reading::Offline);
     }
 
     #[test]
