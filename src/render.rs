@@ -488,7 +488,7 @@ pub fn hint_at(x: f32, y: f32, v: &View) -> Option<Hint> {
             if lx < group_w {
                 let p = ((lx / group_w * PINS as f32) as usize).min(PINS - 1);
                 let c = vis[g];
-                let now = if stats[c].present { format!("{} A", fixed(stats[c].pins[p], 2)) } else { t().no_data.into() };
+                let now = if stats[c].have[p] { format!("{} A", fixed(stats[c].pins[p], 2)) } else { t().no_data.into() };
                 let text = i18n::tip_pin(c + 1, p + 1, &now, &fixed(v.monitor.peaks[c][p], 2));
                 return hint(100 + (c * PINS + p) as u32, text);
             }
@@ -548,6 +548,7 @@ pub fn tray_tip(v: &View) -> String {
             None => s += t().no_data,
         },
         Reading::NoPsu => s += t().no_psu,
+        Reading::NoValues => s += t().no_values,
         Reading::Offline => s += &i18n::not_running(v.source_name),
         Reading::Stalled => s += &i18n::not_responding(v.source_name),
     }
@@ -886,6 +887,7 @@ impl Painter<'_> {
             Reading::Offline => Some((i18n::not_running(v.source_name), t().waiting)),
             Reading::Stalled => Some((i18n::not_responding(v.source_name), t().frozen)),
             Reading::NoPsu => Some((t().no_psu.to_string(), t().enable_plugin)),
+            Reading::NoValues => Some((t().no_values.to_string(), t().check_psu)),
         };
         if let Some((l1, l2)) = hint {
             self.fill_round(rect(14.0, 58.0, 198.0, 108.0), 5.0, BG, 0.88);
@@ -935,7 +937,9 @@ impl Painter<'_> {
             for p in 0..PINS {
                 let bx = gx + p as f32 * step + (step - bw) / 2.0;
                 self.fill_round(rect(bx, top, bx + bw, bottom), 2.0, TRACK, 1.0);
-                let val = st.filter(|s| s.present).map(|s| s.pins[p]);
+                // Ein Pin ohne Wert (Quelle in Afterburner abgeschaltet)
+                // bekommt keinen Balken, nicht 0 A.
+                let val = st.filter(|s| s.have[p]).map(|s| s.pins[p]);
                 if let Some(a) = val {
                     let col = level_color(lim, a);
                     let y = y_of(a);
@@ -1036,10 +1040,13 @@ impl Painter<'_> {
         let lim = &cfg.limits;
         let g = |i: usize| snap.and_then(|s| s.get(i));
         // Summen über die angezeigten Stecker
-        let sel: Option<(f32, f32, f32, usize, usize, f32, u8)> = stats.map(|s| {
+        // (Leistung, Summenstrom, höchster Pin-Strom, sein Stecker, sein Pin,
+        // Schieflast, Schieflast-Stufe)
+        type Sel = (f32, f32, f32, usize, usize, Option<f32>, u8);
+        let sel: Option<Sel> = stats.map(|s| {
             let mut w = 0.0;
             let mut a = 0.0;
-            let (mut mx, mut mxc, mut mxp, mut imb, mut imb_lvl) = (0.0f32, 0, 0, 0.0f32, 0u8);
+            let (mut mx, mut mxc, mut mxp, mut imb, mut imb_lvl) = (0.0f32, 0, 0, None::<f32>, 0u8);
             for &c in vis {
                 w += s[c].watts;
                 a += s[c].sum_a;
@@ -1048,7 +1055,11 @@ impl Painter<'_> {
                     mxc = c;
                     mxp = s[c].max_pin;
                 }
-                imb = imb.max(lim.imbalance_value(&s[c]));
+                // Schieflast nur von Steckern mit allen sechs Pin-Werten
+                if s[c].complete {
+                    let v = lim.imbalance_value(&s[c]);
+                    imb = Some(imb.map_or(v, |i| i.max(v)));
+                }
                 imb_lvl = imb_lvl.max(lim.imbalance_level(&s[c]));
             }
             (w, a, mx, mxc, mxp, imb, imb_lvl)
@@ -1091,8 +1102,8 @@ impl Painter<'_> {
                 Metric::Imbalance => {
                     let col = value_color(sel.map_or(0, |s| s.6));
                     match lim.imbalance_mode {
-                        ImbalanceMode::Amps => (tx.lbl_delta, opt(sel.map(|s| s.5), 2, "A"), col),
-                        ImbalanceMode::Percent => (tx.lbl_dev, opt(sel.map(|s| s.5), 0, "%"), col),
+                        ImbalanceMode::Amps => (tx.lbl_delta, opt(sel.and_then(|s| s.5), 2, "A"), col),
+                        ImbalanceMode::Percent => (tx.lbl_dev, opt(sel.and_then(|s| s.5), 0, "%"), col),
                     }
                 }
                 Metric::GpuW => (tx.lbl_gpu, opt(g(idx::GPU_W), 0, "W"), TEXT),
@@ -1559,6 +1570,33 @@ mod tests {
         s
     }
 
+    /// Werte außerhalb der Skala bleiben in der Balkenfläche; ein Pin ohne
+    /// Wert hat im Tooltip keinen Strom.
+    #[test]
+    fn bars_clamp_and_missing_pin() {
+        let lim = Limits::default();
+        assert_eq!(amp_y(&lim, -5.0), BAR_BOTTOM);
+        assert_eq!(amp_y(&lim, 0.0), BAR_BOTTOM);
+        assert_eq!(amp_y(&lim, 12.0), BAR_TOP);
+        assert_eq!(amp_y(&lim, 999.0), BAR_TOP);
+        assert_eq!(amp_y(&lim, f32::INFINITY), BAR_TOP);
+        assert!((amp_y(&lim, 6.0) - (BAR_TOP + BAR_BOTTOM) / 2.0).abs() < 1e-3);
+
+        let cfg = Config::default();
+        let mon = Monitor::default();
+        let mut s = snapshot();
+        s.vals[idx::PIN0 + 1] = None;
+        let reading = Reading::Data(s);
+        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        i18n::set_lang(i18n::Lang::En);
+        let (group_w, _) = bar_groups(1);
+        let x_of = |p: usize| BAR_X0 + (p as f32 + 0.5) * group_w / PINS as f32;
+        let missing = hint_at(x_of(1), 80.0, &v).unwrap().text;
+        assert!(missing.contains("Pin 2") && missing.contains("Now: no data"), "{missing}");
+        let present = hint_at(x_of(0), 80.0, &v).unwrap().text;
+        assert!(present.contains("Pin 1") && present.contains(" A\n") && !present.contains("no data"), "{present}");
+    }
+
     #[test]
     fn tray_tips() {
         let cfg = Config::default();
@@ -1581,6 +1619,9 @@ mod tests {
         let v = View { reading: &stalled, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
         assert_eq!(tray_tip(&v), "PinGuard\nTest not responding");
         assert!(tray_tip(&v).encode_utf16().count() < 128);
+        let silent = Reading::NoValues;
+        let v = View { reading: &silent, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        assert_eq!(tray_tip(&v), "PinGuard\nNo values from the PSU");
     }
 
     #[test]
@@ -1702,11 +1743,11 @@ mod tests {
             // Hinweis bei fehlenden Daten: Feld 14 … 198 über dem Balken-Panel
             for l in [i18n::Lang::De, i18n::Lang::En] {
                 i18n::set_lang(l);
-                for s in [i18n::not_running("Afterburner"), i18n::not_responding("Afterburner"), t().no_psu.to_string()] {
+                for s in [i18n::not_running("Afterburner"), i18n::not_responding("Afterburner"), t().no_psu.to_string(), t().no_values.to_string()] {
                     let w = width(&s, F::Msg);
                     assert!(w + 8.0 <= 184.0, "Hinweis {s} zu breit ({w})");
                 }
-                for s in [t().waiting, t().frozen, t().enable_plugin] {
+                for s in [t().waiting, t().frozen, t().enable_plugin, t().check_psu] {
                     let w = width(s, F::Label);
                     assert!(w + 8.0 <= 184.0, "Hinweis {s} zu breit ({w})");
                 }

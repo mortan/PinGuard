@@ -312,7 +312,8 @@ It sends only whitelisted commands, under the mutex.
 ## 13. Smaller open items (independent of the above)
 
 - [ ] Test reconnecting with the real Afterburner: quit → notice, restart → values back
-      after about 2 s. So far only tested with a simulated section (`--mahm-name`).
+      after about 2 s. So far only tested with a simulated section (`--mahm-name`); the steps
+      are in `docs/test-protocol.md`, part 4.
 - [ ] Optional: always show connector 2 (like MSI Center) instead of only when it carries current.
 
 ## 14. Sources

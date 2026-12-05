@@ -68,7 +68,9 @@ MSI describes the plugin setup in their article
 5. Optional: on the **General** tab, enable *Start with Windows* and *Start minimized*, so
    Afterburner is always running in the background.
 6. Click **OK**. The values now update once per second (Afterburner's default
-   *Hardware polling period* of 1000 ms).
+   *Hardware polling period* of 1000 ms). Keep the period at a few seconds at most: with more than
+   10 s between updates, PinGuard reports Afterburner as not responding once after starting, until
+   it has seen the actual period.
 
 ### Recommended: let Afterburner react to alarms (GPU Safeguard+)
 
@@ -92,8 +94,12 @@ Both work side by side.
 If an alarm fires, shut the PC down and check that the 12V-2x6 connector is fully seated and the
 cable is undamaged.
 
-If Afterburner isn't running, has stopped updating its values or publishes no PSU values, PinGuard
-shows a notice and connects automatically as soon as the data is there.
+If Afterburner isn't running, has stopped updating its values, publishes no PSU entries or the PSU
+entries carry no values, PinGuard shows a matching notice and connects automatically as soon as the
+data is there.
+
+If you untick a single pin, that pin shows "–" instead of a bar, and imbalance is not evaluated for
+its connector until all six pins report again. Overcurrent still applies to the remaining pins.
 
 ## Installation
 
@@ -183,6 +189,10 @@ pin. It is meaningful under high load but can miss even a failed pin at low load
 causes large percentages there. Either way the imbalance figure turns yellow at half the limit and
 red at the limit.
 
+An alarm that has fired stays active until the value is clearly back below its limit: 0.3 A below
+the red limit for overcurrent, 10 % below the limit for imbalance. A value hovering right at the
+limit therefore triggers one alarm, not a series of them.
+
 For every alarm (connector 1, connector 2, overcurrent, imbalance, no data) you can choose:
 
 - **Active:** evaluate and show it
@@ -206,6 +216,11 @@ PinGuard appends a line to `%APPDATA%\PinGuard\events.csv` for every new alarm: 
 all 12 pin currents, 12 V voltage and connector power (semicolon-separated, decimal point). At
 1 MB the file is renamed to `events.old.csv` and a new one is started. Turn it off or open the
 folder via right-click → *Event log*.
+
+Alarm types are `alarm1`, `alarm2`, `overcurrent` and `imbalance`. A lost connection is logged
+with its cause: `offline` (Afterburner not running), `stalled` (Afterburner not responding),
+`nopsu` (no PSU entries) or `novalues` (PSU entries without values). Versions up to 0.1.1 wrote
+`nodata` for all of these.
 
 ### Language
 

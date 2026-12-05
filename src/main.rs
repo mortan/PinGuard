@@ -6,7 +6,9 @@
 //!   --topmost    immer im Vordergrund (wird auch über das Kontextmenü gemerkt)
 //!   --minimized  minimiert starten (Autostart mit „Minimiert starten“)
 
-#![windows_subsystem = "windows"]
+// Mit dem Feature `sim` (Test-Simulator, nicht im Release-Build) als
+// Konsolenprogramm, damit der Simulator ausgeben und Eingaben lesen kann.
+#![cfg_attr(not(feature = "sim"), windows_subsystem = "windows")]
 
 mod autostart;
 mod events;
@@ -243,7 +245,8 @@ impl App {
             _ => None,
         };
         let at = now().local;
-        let lines: Vec<String> = model::FAULTS.iter().filter(|f| raised[**f as usize]).map(|f| events::line(&at, *f, snap)).collect();
+        let cause = self.reading.cause_key();
+        let lines: Vec<String> = model::FAULTS.iter().filter(|f| raised[**f as usize]).map(|f| events::line(&at, *f, cause, snap)).collect();
         events::log(&lines);
     }
 
@@ -755,14 +758,26 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |a: &str| args.iter().any(|x| x == a);
 
+    // Simulierter Afterburner statt der App (nur mit Feature `sim`)
+    #[cfg(feature = "sim")]
+    if has("--sim") {
+        std::process::exit(source::sim::run(&args));
+    }
+    // Andere Section (nur zum Testen): eigene Instanz neben der normalen,
+    // damit ein Testlauf die laufende Überwachung nicht verdrängt.
+    let mahm_name = args.iter().position(|a| a == "--mahm-name").and_then(|i| args.get(i + 1));
+    let mutex_name = wide(&mahm_name.map_or("Local\\PinGuard_SingleInstance".to_string(), |n| format!("Local\\PinGuard_SingleInstance_{n}")));
+
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
         // Nur eine Instanz: vorhandenes Fenster nach vorne holen.
-        let _mutex = CreateMutexW(None, true, w!("Local\\PinGuard_SingleInstance"))?;
+        let _mutex = CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr()))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            // Ein minimierter Start (Autostart) holt das Fenster nicht nach vorne.
-            if has(autostart::ARG_MINIMIZED) {
+            // Ein minimierter Start (Autostart) holt das Fenster nicht nach
+            // vorne; eine zweite Testinstanz auch nicht (das gefundene
+            // Fenster könnte das der normalen Instanz sein).
+            if has(autostart::ARG_MINIMIZED) || mahm_name.is_some() {
                 return Ok(());
             }
             if let Ok(h) = FindWindowW(CLASS, None) {
@@ -778,8 +793,7 @@ fn main() -> Result<()> {
             settings.topmost = true;
         }
         let source: Box<dyn PsuSource> = if has("--mock") || has("--mock2") { Box::new(MockSource::new(has("--mock2"))) } else {
-            let name = args.iter().position(|a| a == "--mahm-name").and_then(|i| args.get(i + 1));
-            Box::new(MahmSource::new(name.map_or(MahmSource::DEFAULT_NAME, |s| s.as_str())))
+            Box::new(MahmSource::new(mahm_name.map_or(MahmSource::DEFAULT_NAME, |s| s.as_str())))
         };
         let period = source.period_ms();
         let Some(mut renderer) = Renderer::new() else { return Ok(()) };

@@ -163,6 +163,9 @@ pub struct Texts {
     pub frozen: &'static str,
     pub no_psu: &'static str,
     pub enable_plugin: &'static str,
+    /// PSU-Einträge vorhanden, aber ohne gültige Werte
+    pub no_values: &'static str,
+    pub check_psu: &'static str,
 
     // Tooltips
     pub no_data: &'static str,
@@ -251,6 +254,8 @@ static DE: Texts = Texts {
     frozen: "Werte eingefroren – neu starten",
     no_psu: "Keine PSU-Daten",
     enable_plugin: "PSU-Plugin in Afterburner aktivieren",
+    no_values: "Keine Werte vom Netzteil",
+    check_psu: "USB-Verbindung zum Netzteil prüfen",
 
     no_data: "keine Daten",
     st_disabled: "Alarm ist abgeschaltet.",
@@ -356,6 +361,8 @@ static EN: Texts = Texts {
     frozen: "values frozen – restart it",
     no_psu: "No PSU data",
     enable_plugin: "Enable PSU plugin in Afterburner",
+    no_values: "No values from the PSU",
+    check_psu: "Check the USB link to the PSU",
 
     no_data: "no data",
     st_disabled: "Alarm is disabled.",
