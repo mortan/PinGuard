@@ -3,6 +3,9 @@
 //! unabhängig von der Sprache der Oberfläche, damit die Datei
 //! maschinenlesbar bleibt. Schreibfehler werden still ignoriert.
 //!
+//! Spalte `alarm`: `Fault::key`; bei „keine Daten“ steht stattdessen die
+//! Ursache (`offline`, `stalled`, `nopsu`, `novalues`).
+//!
 //! Größe: Überschreitet die Datei `MAX_BYTES`, wird sie einmal in
 //! `events.old.csv` umbenannt (eine ältere wird dabei ersetzt) und neu
 //! begonnen. Zusammen belegen beide höchstens gut 2 MB.
@@ -33,9 +36,12 @@ pub fn header() -> String {
 }
 
 /// Eine Zeile für einen neu aufgetretenen Alarm. Fehlende Werte bleiben leer.
-pub fn line(at: &LocalTime, fault: Fault, snap: Option<&PsuSnapshot>) -> String {
+/// `cause`: bei „keine Daten“ die Ursache (`Reading::cause_key`), die dann
+/// statt `nodata` in der Spalte `alarm` steht.
+pub fn line(at: &LocalTime, fault: Fault, cause: Option<&str>, snap: Option<&PsuSnapshot>) -> String {
     let num = |v: Option<f32>, d: usize| v.filter(|v| v.is_finite()).map_or(String::new(), |v| format!("{v:.d$}"));
-    let mut l = format!("{};{}", at.iso(), fault.key());
+    let kind = cause.filter(|_| fault == Fault::NoData).unwrap_or(fault.key());
+    let mut l = format!("{};{}", at.iso(), kind);
     for c in 0..CONNECTORS {
         for p in 0..PINS {
             l.push(';');
@@ -101,11 +107,37 @@ mod tests {
         let at = LocalTime { year: 2026, month: 11, day: 12, hour: 14, minute: 32, second: 5 };
         // Sprache spielt keine Rolle: immer Dezimalpunkt
         crate::i18n::set_lang(crate::i18n::Lang::De);
-        let l = line(&at, Fault::OverCurrent, Some(&s));
+        let l = line(&at, Fault::OverCurrent, None, Some(&s));
         assert_eq!(l, "2026-11-12T14:32:05;overcurrent;7.50;7.50;9.25;7.50;7.50;7.50;;;;;;;12.05;563.3");
         assert_eq!(l.split(';').count(), h.split(';').count());
-        // ohne Daten: nur Zeit und Art
-        assert_eq!(line(&at, Fault::NoData, None), format!("2026-11-12T14:32:05;nodata{}", ";".repeat(14)));
+        // ohne Daten: nur Zeit und Ursache
+        use crate::source::Reading;
+        for (r, key) in [(Reading::Offline, "offline"), (Reading::Stalled, "stalled"), (Reading::NoPsu, "nopsu"), (Reading::NoValues, "novalues")] {
+            assert_eq!(line(&at, Fault::NoData, r.cause_key(), None), format!("2026-11-12T14:32:05;{key}{}", ";".repeat(14)));
+        }
+        // Ursache unbekannt (Quelle liefert Daten ohne PSU-Werte)
+        assert_eq!(line(&at, Fault::NoData, Reading::Data(s).cause_key(), None), format!("2026-11-12T14:32:05;nodata{}", ";".repeat(14)));
+        // die Ursache gehört nur zu „keine Daten“
+        assert!(line(&at, Fault::Alarm1, Some("offline"), None).starts_with("2026-11-12T14:32:05;alarm1;"));
+    }
+
+    /// Datei von einem anderen Programm gesperrt (z. B. in Excel geöffnet):
+    /// ein Fehler, kein Absturz; danach geht es normal weiter.
+    #[test]
+    fn locked_file_is_an_error() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("pinguard-test-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = dir.join(FILE_NAME);
+        append(&p, &["a".into()], 200).unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
+        assert!(append(&p, &["b".into()], 200).is_err());
+        // auch das Umbenennen beim Rotieren scheitert sauber
+        assert!(append(&p, &["c".into()], 1).is_err());
+        drop(lock);
+        append(&p, &["d".into()], 200).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), format!("{}\r\na\r\nd\r\n", header()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

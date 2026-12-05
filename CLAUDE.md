@@ -7,7 +7,8 @@ It runs on a second monitor while gaming, so **minimal RAM/CPU/GPU usage is the 
 
 Docs: `README.md` (English, user-facing only: features, controls, settings, resource usage),
 `docs/plan-data-sources.md` and `docs/hid-protocol-analysis.md` (planned direct HID / HWiNFO data
-sources). INI keys and defaults are defined in `src/settings.rs` and `src/model.rs`.
+sources), `docs/test-protocol.md` (failure catalog, simulator scenarios, manual checklist). INI keys
+and defaults are defined in `src/settings.rs` and `src/model.rs`.
 
 Measured (release build, live data, game at ~500 W GPU load, 120 s): 14.2 MB working set, 3.0 MB
 private, 0.03 % total CPU (16 logical CPUs), 4 threads, no GPU engine usage. The first Direct2D
@@ -17,20 +18,57 @@ Re-measure after changes to drawing or polling.
 
 Thresholds: 12V-2x6 spec allows 9.2 A per pin (≈ 8.3 A/pin at 600 W). Default colors: green < 8.5 A,
 yellow 8.5–9.2 A, red ≥ 9.2 A, full scale 12 A. Imbalance defaults to percent (30 % above 20 A);
-sound is on by default for overcurrent and the PSU alarms.
+sound is on by default for overcurrent and the PSU alarms. Active alarms clear with hysteresis
+(overcurrent 0.3 A below the limit, imbalance 10 % below limit and minimum load); imbalance is only
+evaluated when all six pins of a connector have values.
 
 ## Build and test
 
 ```bash
 cargo build --release      # target\release\pinguard.exe (~340 KB, no console window)
 cargo test
+cargo clippy --all-targets                  # and again with --features sim (see below)
 cargo run -- --mock        # fake data, no hardware needed (--mock2: both connectors in use)
+cargo run --features sim -- --sim [SCENARIO]   # fake Afterburner (console), see docs/test-protocol.md
 ```
 
 - Windows only, MSVC toolchain. `build.rs` embeds `assets/pinguard.ico` by writing a `.res` file
   directly (no `rc.exe`, no extra crate). Regenerate the icon with `python assets/make_icon.py`.
-- Other flags: `--topmost`, `--mahm-name NAME` (read a different shared memory section, tests only).
+- Other flags: `--topmost`, `--mahm-name NAME` (read a different shared memory section, tests only;
+  such an instance runs next to the normal one).
 - Tests must not touch `%APPDATA%\PinGuard`, the registry or the notification area (temp dir only).
+  This holds for a manually started test instance too: `--mahm-name` only changes the section and
+  the single-instance name, the instance still reads the real `pinguard.ini` and writes simulated
+  alarms into the real `events.csv`. Start it with a redirected settings folder:
+  `$env:APPDATA = "$env:TEMP\pinguard-test"; .\target\release\pinguard.exe --mahm-name PinGuardSim`
+- Failure cases: `docs/test-protocol.md` holds the catalog and the manual checklist. The simulator
+  scenarios in `src/source/sim.rs` (feature `sim`, never in the release build) carry their expected
+  alarms and source states, and `cargo test` replays each one in virtual time. A new failure case
+  gets a scenario or a unit test plus a catalog row.
+- The console player (`sim::run`) is only compiled with `--features sim`; `cargo test` does not
+  build it. Clippy therefore runs twice, without and with the feature.
+
+## When to run which tests
+
+| Trigger | Run |
+|---|---|
+| Before every commit | `cargo test`, `cargo clippy --all-targets`, `cargo clippy --all-targets --features sim`; no errors, no warnings |
+| Change to `model.rs`, `source/` or the alarm handling in `main.rs` | in addition the simulator scenarios of the affected catalog group against a test instance (A data source, B measured values; for alarm reactions part 3 of the protocol) |
+| Change to `render.rs`, `tray.rs`, `tip.rs` or the polling rate | in addition a visual check with `ok`, `multi`, `dual`, `missing-pin` and the resource measurement (part 6) |
+| Before a release (version bump) | the whole checklist, parts 2 to 6, results in the table of the protocol |
+| New Afterburner version or PSU firmware | part 4 |
+
+- **What green tests say.** The scenario replay in `cargo test` runs the real `MahmSource` and
+  `Monitor`, but only compares how often each alarm is raised and the sequence of source states
+  (plus the pin values read and the end state). It does not run `App::tick`, so event log, sound,
+  tray, flashing and drawing are not covered, nor is the moment an alarm is raised. Those need a
+  scenario played against a test instance.
+- **Who checks what.** Claude can play a scenario against a test instance (redirected settings
+  folder, sounds switched off in its INI), capture the window with `PrintWindow`, read `events.csv`
+  and judge both against the `expect` text of each phase. The test window shows up on the user's
+  screen for that time. Sound, tray icon, taskbar flashing, focus, tooltips under the mouse and
+  part 4 (real Afterburner, standby) can only be checked by the user: name them as unchecked
+  instead of reporting them as tested.
 
 ## Architecture
 
@@ -46,7 +84,8 @@ src/
   tray.rs          tray icon (icons generated at runtime)
   events.rs        event log events.csv
   autostart.rs     HKCU\...\Run entry
-  source/          trait PsuSource; mahm.rs (Afterburner), mock.rs (fake data)
+  source/          trait PsuSource; mahm.rs (Afterburner), mock.rs (fake data),
+                   sim.rs (fake Afterburner section + scenarios, tests and feature `sim` only)
 ```
 
 ## Hard constraints
@@ -56,7 +95,8 @@ src/
 - **No continuous rendering.** Poll every 250 ms, redraw only when values change or on
   `WM_PAINT`/resize; nothing is drawn while minimized.
 - Look up MAHM entries **by name, never by index**; rebuild the lookup when `dwNumEntries` changes.
-  Handle `0xDEAD` signature and a frozen timestamp (10 s) by reconnecting.
+  Handle `0xDEAD` signature and a frozen timestamp (10 s, or three Afterburner polling periods if
+  that is longer) by reconnecting. A poll gap above 3 s (standby) restarts that window.
 - Snapshot values are `Option<f32>`; missing sources are normal.
 - Data access stays behind `PsuSource` so a direct HID source can replace Afterburner later.
   Nothing may ever be sent to the PSU outside the whitelist in `docs/plan-data-sources.md`.
@@ -66,6 +106,11 @@ src/
 
 - Every user-visible string goes through `src/i18n.rs` with both German and English text; numbers
   use the language's decimal separator. The settings dialog accepts both `,` and `.`.
+  Exception: the console output of the simulator (`sim.rs`) is for the tester, English only and
+  not routed through `i18n.rs`.
+- The cause keys in `events.csv` (`offline`, `stalled`, `nopsu`, `novalues`, from
+  `Reading::cause_key`) are part of the file format. Do not rename them; a new cause gets a new key
+  and a line in `README.md`.
 - New settings get an INI key with a default; invalid or missing values fall back to the default.
   Document user-visible features in `README.md` (English, no implementation details).
 - Code comments are in German, docs in English. Commit messages are in English, imperative summary line plus

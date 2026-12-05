@@ -3,6 +3,8 @@
 
 pub mod mahm;
 pub mod mock;
+#[cfg(any(test, feature = "sim"))]
+pub mod sim;
 
 use crate::model::PsuSnapshot;
 
@@ -11,13 +13,31 @@ use crate::model::PsuSnapshot;
 pub enum Reading {
     /// Aktuelle PSU-Werte.
     Data(PsuSnapshot),
-    /// Quelle erreichbar (Afterburner läuft), aber keine PSU-Werte vorhanden.
+    /// Quelle erreichbar (Afterburner läuft), aber keine PSU-Einträge
+    /// vorhanden (Plugin nicht aktiviert).
     NoPsu,
+    /// PSU-Einträge sind vorhanden, aber keiner hat einen gültigen Wert (das
+    /// Plugin erreicht das Netzteil nicht).
+    NoValues,
     /// Quelle nicht erreichbar (Afterburner läuft nicht).
     Offline,
     /// Quelle ist da, liefert aber keine neuen Werte mehr (Afterburner hängt:
     /// Section vorhanden, Zeitstempel steht).
     Stalled,
+}
+
+impl Reading {
+    /// Ursache fürs Ereignis-Log, wenn keine PSU-Daten kommen (`None` bei
+    /// Daten). Unabhängig von der Sprache der Oberfläche.
+    pub fn cause_key(&self) -> Option<&'static str> {
+        match self {
+            Reading::Data(_) => None,
+            Reading::NoPsu => Some("nopsu"),
+            Reading::NoValues => Some("novalues"),
+            Reading::Offline => Some("offline"),
+            Reading::Stalled => Some("stalled"),
+        }
+    }
 }
 
 pub trait PsuSource {

@@ -27,6 +27,11 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+[features]
+# Simulierter Afterburner zum Testen (`--sim`, siehe docs/test-protocol.md).
+# Nicht im Release-Build.
+sim = []
+
 [profile.release]
 opt-level = "s"
 lto = true

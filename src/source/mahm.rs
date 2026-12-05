@@ -150,6 +150,16 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 /// bzw. beendet (Mapping wird geschlossen und neu geöffnet).
 const STALE_MS: u64 = 10_000;
 const RETRY_MS: u64 = 2_000;
+/// Fragt Afterburner seltener ab als üblich, wächst die Frist auf so viele
+/// seiner Intervalle (sonst gälte er zwischen zwei Abfragen als hängend).
+const STALE_INTERVALS: u64 = 3;
+/// Abstände zwischen zwei Zeitstempeln über diesem Wert (s) sind kein
+/// Abfrageintervall, sondern eine Pause (Standby, Afterburner hing).
+const MAX_INTERVAL_S: i64 = 60;
+/// Liegt zwischen zwei eigenen Abfragen mehr als das (Standby, angehaltener
+/// Prozess), beginnt die Frist neu: der Zeitstempel ist dann nur deshalb
+/// alt, weil Afterburner seit dem Aufwachen noch nicht wieder abgefragt hat.
+const GAP_MS: u64 = 3_000;
 
 struct Mapping {
     handle: HANDLE,
@@ -218,6 +228,12 @@ pub struct MahmSource {
     /// sonst würden die eingefrorenen Werte nach jedem Neuverbinden wieder
     /// 10 s lang als aktuell angezeigt.
     stalled_at: Option<i32>,
+    /// Zeitpunkt der letzten eigenen Abfrage (für `GAP_MS`)
+    last_poll: u64,
+    /// Zuletzt beobachtetes Abfrageintervall von Afterburner in s (Abstand
+    /// zweier Zeitstempel), 0 = noch unbekannt. Bleibt über ein
+    /// Neuverbinden hinweg erhalten.
+    interval_s: u32,
 }
 
 impl MahmSource {
@@ -227,7 +243,13 @@ impl MahmSource {
     /// zum Testen der Wiederverbindung mit einer simulierten Section).
     pub fn new(name: &str) -> Self {
         let name = name.encode_utf16().chain(Some(0)).collect();
-        MahmSource { name, map: None, index: None, next_retry: 0, last_time: 0, last_change: 0, stalled_at: None }
+        MahmSource { name, map: None, index: None, next_retry: 0, last_time: 0, last_change: 0, stalled_at: None, last_poll: 0, interval_s: 0 }
+    }
+
+    /// Frist ohne neuen Zeitstempel, nach der die Quelle als hängend gilt:
+    /// `STALE_MS`, bei langsamem Afterburner `STALE_INTERVALS` Intervalle.
+    fn stale_ms(&self) -> u64 {
+        (STALE_INTERVALS * self.interval_s as u64 * 1000).max(STALE_MS)
     }
 
     fn disconnect(&mut self, now: u64, retry_in: u64) -> Reading {
@@ -252,7 +274,17 @@ impl MahmSource {
         self.disconnect(now, RETRY_MS)
     }
 
-    fn poll_at(&mut self, now: u64, depth: u8) -> Reading {
+    /// Abfrage zur Zeit `now` (ms, monoton); `depth` begrenzt das erneute
+    /// Mappen im selben Aufruf. Eigene Funktion, damit Tests die Zeit vorgeben.
+    pub(crate) fn poll_at(&mut self, now: u64, depth: u8) -> Reading {
+        if depth == 0 {
+            // Nach einer langen Abfragelücke (die Tick-Zeit läuft im Standby
+            // weiter) nicht sofort "hängt" melden, sondern neu abwarten.
+            if now.saturating_sub(self.last_poll) > GAP_MS {
+                self.last_change = now;
+            }
+            self.last_poll = now;
+        }
         if self.map.is_none() {
             if now < self.next_retry {
                 return self.down();
@@ -283,11 +315,17 @@ impl MahmSource {
             // Nach dem Neuverbinden immer noch derselbe eingefrorene Stand.
             return self.disconnect(now, RETRY_MS);
         }
+        // Vorheriger Zeitstempel: der zuletzt gesehene, direkt nach dem
+        // Neuverbinden der eingefrorene.
+        let prev = if self.last_time != i32::MIN { Some(self.last_time) } else { self.stalled_at };
         self.stalled_at = None;
         if h.time != self.last_time {
+            if let Some(d) = prev.map(|p| h.time as i64 - p as i64).filter(|d| (1..=MAX_INTERVAL_S).contains(d)) {
+                self.interval_s = d as u32;
+            }
             self.last_time = h.time;
             self.last_change = now;
-        } else if now - self.last_change > STALE_MS {
+        } else if now.saturating_sub(self.last_change) > self.stale_ms() {
             // Zeitstempel steht: Afterburner wurde hart beendet oder hängt.
             // Mapping freigeben, damit die Section verschwinden kann.
             self.stalled_at = Some(h.time);
@@ -305,6 +343,9 @@ impl MahmSource {
         };
         if snap.has_psu() {
             Reading::Data(snap)
+        } else if self.index.as_ref().is_some_and(|ix| ix.slots[..idx::GPU_W].iter().any(|s| s.is_some())) {
+            // Einträge da, aber alle Werte ungültig (FLT_MAX)
+            Reading::NoValues
         } else {
             Reading::NoPsu
         }
@@ -329,32 +370,7 @@ impl PsuSource for MahmSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const ES: usize = 1324;
-    const HS: usize = 32;
-
-    fn put_str(buf: &mut [u8], o: usize, s: &str) {
-        buf[o..o + s.len()].copy_from_slice(s.as_bytes());
-    }
-
-    fn build(entries: &[(&str, &str, f32, u32)]) -> Vec<u8> {
-        let mut b = vec![0u8; HS + entries.len() * ES];
-        b[0..4].copy_from_slice(&SIGNATURE.to_le_bytes());
-        b[4..8].copy_from_slice(&0x0002_0000u32.to_le_bytes());
-        b[8..12].copy_from_slice(&(HS as u32).to_le_bytes());
-        b[12..16].copy_from_slice(&(entries.len() as u32).to_le_bytes());
-        b[16..20].copy_from_slice(&(ES as u32).to_le_bytes());
-        b[20..24].copy_from_slice(&1234i32.to_le_bytes());
-        for (i, (name, unit, v, gpu)) in entries.iter().enumerate() {
-            let o = HS + i * ES;
-            put_str(&mut b, o, name);
-            put_str(&mut b, o + 260, unit);
-            b[o + 1300..o + 1304].copy_from_slice(&v.to_le_bytes());
-            b[o + 1316..o + 1320].copy_from_slice(&gpu.to_le_bytes());
-            b[o + 1320..o + 1324].copy_from_slice(&0xF6u32.to_le_bytes());
-        }
-        b
-    }
+    use crate::source::sim::{build, Section, ES, HS};
 
     #[test]
     fn parse_and_lookup_by_name() {
@@ -404,75 +420,144 @@ mod tests {
         assert!(parse_header(&b[..10]).is_none());
     }
 
-    /// Echte benannte Section mit simuliertem Afterburner-Inhalt.
-    struct Section {
-        handle: HANDLE,
-        view: MEMORY_MAPPED_VIEW_ADDRESS,
-        name: String,
+    /// Unbrauchbare Köpfe: nie lesen, was nicht zum Layout v2.0 passt.
+    #[test]
+    fn implausible_headers() {
+        let good = build(&[("PSU power", "W", 600.0, 0)]);
+        assert!(parse_header(&good).unwrap().plausible());
+        // (Offset, Wert): Version 1.0, Kopf zu klein, Eintrag zu klein, absurde Anzahl
+        for (o, v) in [(4, 0x0001_0000u32), (8, 8), (16, 100), (12, 4096)] {
+            let mut b = good.clone();
+            b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            assert!(!parse_header(&b).unwrap().plausible(), "Offset {o}");
+            let sec = Section::new(&format!("bad{o}"), &b);
+            assert_eq!(MahmSource::new(&sec.name).poll_at(0, 0), Reading::Offline, "Offset {o}");
+        }
+        // Kopf verspricht mehr Einträge, als die Section groß ist
+        let mut b = good.clone();
+        b[12..16].copy_from_slice(&500u32.to_le_bytes());
+        let sec = Section::new("short", &b);
+        assert_eq!(MahmSource::new(&sec.name).poll_at(0, 0), Reading::Offline);
+        // Einträge hinter dem Ende des Puffers werden nicht gelesen
+        let h = parse_header(&b).unwrap();
+        assert_eq!(read_values(&b, &h, &build_index(&b, &h)).unwrap().get(idx::PSU_W), Some(600.0));
     }
 
-    impl Section {
-        fn new(tag: &str, content: &[u8]) -> Section {
-            use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
-            use windows::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_WRITE, PAGE_READWRITE};
-            let name = format!("PinGuardTest_{}_{}", std::process::id(), tag);
-            let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-            unsafe {
-                let handle =
-                    CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, content.len() as u32, PCWSTR(wide.as_ptr())).unwrap();
-                let view = MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, content.len());
-                assert!(!view.Value.is_null());
-                std::ptr::copy_nonoverlapping(content.as_ptr(), view.Value as *mut u8, content.len());
-                Section { handle, view, name }
-            }
-        }
+    /// Takt des Timers in der App.
+    const TICK: u64 = 250;
 
-        fn put_u32(&self, o: usize, v: u32) {
-            unsafe { std::ptr::copy_nonoverlapping(v.to_le_bytes().as_ptr(), (self.view.Value as *mut u8).add(o), 4) }
-        }
+    /// Fragt wie der Timer alle `TICK` ms ab, von `from` bis einschließlich
+    /// `to`; liefert die Ergebnisse in dieser Reihenfolge.
+    fn run(src: &mut MahmSource, from: u64, to: u64) -> Vec<Reading> {
+        (from..=to).step_by(TICK as usize).map(|t| src.poll_at(t, 0)).collect()
     }
 
-    impl Drop for Section {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = UnmapViewOfFile(self.view);
-                let _ = CloseHandle(self.handle);
-            }
-        }
+    fn all_data(r: &[Reading]) -> bool {
+        r.iter().all(|x| matches!(x, Reading::Data(_)))
     }
 
     #[test]
     fn frozen_timestamp_stays_stalled_across_reconnects() {
         let sec = Section::new("stall", &build(&[("PSU power", "W", 600.0, 0)]));
         let mut src = MahmSource::new(&sec.name);
-        assert!(matches!(src.poll_at(0, 0), Reading::Data(_)));
-        assert!(matches!(src.poll_at(STALE_MS, 0), Reading::Data(_)));
-        // Zeitstempel steht länger als 10 s: hängend, nicht "läuft nicht"
-        let t = STALE_MS + 1;
-        assert_eq!(src.poll_at(t, 0), Reading::Stalled);
-        assert_eq!(src.poll_at(t + RETRY_MS - 1, 0), Reading::Stalled);
-        // Neuverbinden findet denselben Stand: die alten Werte gelten nicht als frisch
-        assert_eq!(src.poll_at(t + RETRY_MS, 0), Reading::Stalled);
-        assert_eq!(src.poll_at(t + 2 * RETRY_MS, 0), Reading::Stalled);
-        assert_eq!(src.poll_at(t + 20 * RETRY_MS, 0), Reading::Stalled);
-        // Zeitstempel läuft wieder: Daten
+        assert!(all_data(&run(&mut src, 0, STALE_MS)));
+        // Zeitstempel steht länger als 10 s: hängend, nicht "läuft nicht".
+        // Neuverbinden (alle 2 s) findet denselben Stand: die alten Werte
+        // gelten nicht wieder als frisch.
+        let t = STALE_MS + TICK;
+        let end = t + 20 * RETRY_MS;
+        assert!(run(&mut src, t, end).iter().all(|r| *r == Reading::Stalled));
+        // Zeitstempel läuft wieder: Daten beim nächsten Verbindungsversuch
         sec.put_u32(20, 1235);
-        assert!(matches!(src.poll_at(t + 21 * RETRY_MS, 0), Reading::Data(_)));
+        let r = run(&mut src, end + TICK, end + RETRY_MS);
+        assert!(matches!(r.last(), Some(Reading::Data(_))), "{r:?}");
         // Afterburner beendet sich (0xDEAD), danach ist die Section weg
         sec.put_u32(0, 0xDEAD);
-        assert_eq!(src.poll_at(t + 22 * RETRY_MS, 0), Reading::Offline);
+        assert_eq!(src.poll_at(end + RETRY_MS + TICK, 0), Reading::Offline);
         drop(sec);
-        assert_eq!(src.poll_at(t + 23 * RETRY_MS, 0), Reading::Offline);
+        assert!(run(&mut src, end + RETRY_MS + 2 * TICK, end + 3 * RETRY_MS).iter().all(|r| *r == Reading::Offline));
     }
 
     #[test]
     fn stalled_source_that_disappears_is_offline() {
         let sec = Section::new("gone", &build(&[("PSU power", "W", 600.0, 0)]));
         let mut src = MahmSource::new(&sec.name);
-        assert!(matches!(src.poll_at(0, 0), Reading::Data(_)));
-        assert_eq!(src.poll_at(STALE_MS + 1, 0), Reading::Stalled);
+        assert!(all_data(&run(&mut src, 0, STALE_MS)));
+        assert_eq!(src.poll_at(STALE_MS + TICK, 0), Reading::Stalled);
         drop(sec);
-        assert_eq!(src.poll_at(STALE_MS + 1 + RETRY_MS, 0), Reading::Offline);
+        let r = run(&mut src, STALE_MS + 2 * TICK, STALE_MS + TICK + RETRY_MS);
+        assert_eq!(r.last(), Some(&Reading::Offline), "{r:?}");
+    }
+
+    /// Standby: die Tick-Zeit springt um die Schlafdauer, der Zeitstempel
+    /// ist noch der alte. Das ist kein hängender Afterburner.
+    #[test]
+    fn long_poll_gap_restarts_the_stale_window() {
+        let sec = Section::new("gap", &build(&[("PSU power", "W", 600.0, 0)]));
+        let mut src = MahmSource::new(&sec.name);
+        assert!(all_data(&run(&mut src, 0, 5_000)));
+        // eine Stunde später aufgewacht, Afterburner hat noch nicht abgefragt
+        let wake = 3_600_000;
+        assert!(all_data(&run(&mut src, wake, wake + STALE_MS)));
+        // bleibt der Zeitstempel danach weiter stehen, hängt er wirklich
+        assert_eq!(src.poll_at(wake + STALE_MS + TICK, 0), Reading::Stalled);
+        // auch im hängenden Zustand ändert eine Lücke nichts
+        assert_eq!(src.poll_at(2 * wake, 0), Reading::Stalled);
+        // nach dem Aufwachen fragt Afterburner wieder ab: der Abstand der
+        // Zeitstempel (Schlafdauer) zählt nicht als Abfrageintervall
+        sec.put_u32(20, 1234 + 3600);
+        assert!(matches!(src.poll_at(2 * wake + RETRY_MS, 0), Reading::Data(_)));
+        assert_eq!(src.stale_ms(), STALE_MS);
+    }
+
+    /// Afterburner mit 15 s Abfrageintervall: zwischen zwei Abfragen steht
+    /// der Zeitstempel länger als `STALE_MS`.
+    #[test]
+    fn slow_polling_interval_extends_the_stale_window() {
+        let sec = Section::new("slow", &build(&[("PSU power", "W", 600.0, 0)]));
+        let mut src = MahmSource::new(&sec.name);
+        // Das Intervall ist noch unbekannt: einmalig "hängt" nach 10 s
+        assert!(all_data(&run(&mut src, 0, STALE_MS)));
+        assert!(run(&mut src, STALE_MS + TICK, 14_750).iter().all(|r| *r == Reading::Stalled));
+        // nächste Abfrage von Afterburner nach 15 s: Intervall gelernt
+        sec.put_u32(20, 1234 + 15);
+        let r = run(&mut src, 15_000, 15_000 + RETRY_MS);
+        assert!(matches!(r.last(), Some(Reading::Data(_))), "{r:?}");
+        assert_eq!(src.stale_ms(), 45_000);
+        let t0 = 15_000 + RETRY_MS + TICK;
+        // ab jetzt bleiben 15-s-Abstände unauffällig
+        for k in 2..6u64 {
+            assert!(all_data(&run(&mut src, t0.max((k - 1) * 15_000), k * 15_000 - TICK)), "{k}");
+            sec.put_u32(20, 1234 + 15 * k as u32);
+        }
+        // und ein wirklich hängender Afterburner fällt nach drei Intervallen auf
+        assert!(all_data(&run(&mut src, 75_000, 75_000 + 45_000)));
+        assert_eq!(src.poll_at(75_000 + 45_000 + TICK, 0), Reading::Stalled);
+        // wieder schnell (1 s): die Frist geht auf 10 s zurück
+        sec.put_u32(20, 1234 + 200);
+        let t1 = 75_000 + 45_000 + TICK + RETRY_MS;
+        assert!(matches!(src.poll_at(t1, 0), Reading::Data(_)));
+        assert_eq!(src.stale_ms(), 45_000); // 110 s Abstand: Pause, kein Intervall
+        sec.put_u32(20, 1234 + 201);
+        assert!(matches!(src.poll_at(t1 + TICK, 0), Reading::Data(_)));
+        assert_eq!(src.stale_ms(), STALE_MS);
+    }
+
+    /// PSU-Einträge vorhanden, aber ohne gültige Werte: nicht dasselbe wie
+    /// ein abgeschaltetes Plugin.
+    #[test]
+    fn invalid_values_are_not_a_missing_plugin() {
+        let invalid = build(&[("Power", "W", 30.0, 0), ("PSU power", "W", f32::MAX, 0), ("PSU 12VHPWR1_1 current", "A", f32::NAN, 0)]);
+        let sec = Section::new("novalues", &invalid);
+        let mut src = MahmSource::new(&sec.name);
+        assert_eq!(src.poll_at(0, 0), Reading::NoValues);
+        // ein gültiger Wert genügt für Daten
+        sec.put_u32(HS + ES + 1300, 250.0f32.to_bits());
+        let Reading::Data(s) = src.poll_at(TICK, 0) else { panic!() };
+        assert_eq!((s.get(idx::PSU_W), s.pin(0, 0)), (Some(250.0), None));
+        // gar keine PSU-Einträge: Plugin nicht aktiviert
+        let sec = Section::new("nopsu", &build(&[("GPU usage", "%", 1.0, 0), ("Power", "W", 30.0, 0)]));
+        assert_eq!(MahmSource::new(&sec.name).poll_at(0, 0), Reading::NoPsu);
     }
 
     #[test]

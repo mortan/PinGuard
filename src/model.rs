@@ -112,10 +112,31 @@ impl Limits {
         }
     }
 
-    /// Wird die Schieflast dieses Steckers überhaupt bewertet? (Stecker
-    /// führt Strom; bei Prozent zusätzlich Mindestlast erreicht.)
+    /// Wird die Schieflast dieses Steckers überhaupt bewertet? (Alle sechs
+    /// Pins liefern Werte und der Stecker führt Strom; bei Prozent
+    /// zusätzlich Mindestlast erreicht.)
     pub fn imbalance_armed(&self, st: &ConnectorStats) -> bool {
-        st.active() && (self.imbalance_mode == ImbalanceMode::Amps || st.sum_a >= self.imbalance_min_load_a)
+        self.imbalance_armed_at(st, 1.0)
+    }
+
+    /// Wie `imbalance_armed`, mit der Mindestlast × `k`.
+    fn imbalance_armed_at(&self, st: &ConnectorStats, k: f32) -> bool {
+        st.complete && st.active() && (self.imbalance_mode == ImbalanceMode::Amps || st.sum_a >= self.imbalance_min_load_a * k)
+    }
+
+    /// Schieflast-Alarm dieses Steckers. `held`: der Alarm ist schon aktiv;
+    /// dann fällt er erst ab, wenn Wert bzw. Mindestlast um `IMBALANCE_HYST`
+    /// unter der Grenze liegen (kein Flattern an der Schwelle).
+    pub fn imbalance_alarm(&self, st: &ConnectorStats, held: bool) -> bool {
+        let k = if held { 1.0 - IMBALANCE_HYST } else { 1.0 };
+        self.imbalance_armed_at(st, k) && self.imbalance_value(st) >= self.imbalance_limit() * k
+    }
+
+    /// Überstrom-Schwelle. `held`: der Alarm ist schon aktiv; dann fällt er
+    /// erst `PIN_HYST_A` (höchstens 5 % der Grenze) darunter ab.
+    pub fn overcurrent_threshold(&self, held: bool) -> f32 {
+        let hyst = if held { PIN_HYST_A.min(self.pin_limit_a * 0.05) } else { 0.0 };
+        self.pin_limit_a - hyst
     }
 
     /// 0 = unauffällig (oder nicht bewertet), 1 = ab halber Grenze, 2 = Alarm.
@@ -272,6 +293,13 @@ impl Config {
 /// Ein Stecker gilt als belegt, wenn sein Summenstrom darüber liegt.
 pub const CONNECTOR_ACTIVE_A: f32 = 0.5;
 
+/// Hysterese des Überstrom-Alarms: ein aktiver Alarm endet erst so weit
+/// unter der Grenze. Sonst löst ein um die Grenze pendelnder Pin bei jeder
+/// Überschreitung erneut Ton und Log-Zeile aus.
+pub const PIN_HYST_A: f32 = 0.3;
+/// Hysterese des Schieflast-Alarms als Anteil von Grenze und Mindestlast.
+pub const IMBALANCE_HYST: f32 = 0.10;
+
 pub const PINS: usize = 6;
 pub const CONNECTORS: usize = 2;
 
@@ -340,18 +368,18 @@ impl PsuSnapshot {
     pub fn alarm(&self, conn: usize) -> Option<bool> {
         self.vals[idx::ALARM0 + conn].map(|v| v >= 0.5)
     }
-    /// Liefert die Pinwerte als Array (fehlende = 0) und ob mindestens ein Pin
-    /// vorhanden ist.
-    pub fn pins(&self, conn: usize) -> ([f32; PINS], bool) {
+    /// Liefert die Pinwerte als Array (fehlende = 0) und je Pin, ob er
+    /// einen Wert hat.
+    pub fn pins(&self, conn: usize) -> ([f32; PINS], [bool; PINS]) {
         let mut out = [0.0; PINS];
-        let mut any = false;
-        for (p, o) in out.iter_mut().enumerate() {
+        let mut have = [false; PINS];
+        for p in 0..PINS {
             if let Some(v) = self.pin(conn, p) {
-                *o = v;
-                any = true;
+                out[p] = v;
+                have[p] = true;
             }
         }
-        (out, any)
+        (out, have)
     }
     /// Hat der Snapshot überhaupt PSU-Werte (nicht nur GPU-Power)?
     pub fn has_psu(&self) -> bool {
@@ -362,47 +390,62 @@ impl PsuSnapshot {
 /// Abgeleitete Werte eines Steckers.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct ConnectorStats {
+    /// Pin-Ströme; fehlende Pins stehen als 0 und sind in `have` markiert.
     pub pins: [f32; PINS],
+    /// Welche Pins einen Wert liefern
+    pub have: [bool; PINS],
+    /// Mindestens ein Pin liefert einen Wert.
     pub present: bool,
+    /// Alle sechs Pins liefern Werte. Nur dann wird die Schieflast
+    /// bewertet: ein in Afterburner abgeschalteter Pin ist kein toter Pin.
+    pub complete: bool,
     pub sum_a: f32,
     pub watts: f32,
+    /// Höchster und kleinster Strom der vorhandenen Pins
     pub max_a: f32,
     pub max_pin: usize,
     pub min_a: f32,
-    /// max − min
+    /// max − min (0, solange Pins fehlen)
     pub imbalance_a: f32,
-    /// größte Abweichung vom Mittelwert in %
+    /// größte Abweichung vom Mittelwert in % (0, solange Pins fehlen)
     pub deviation_pct: f32,
 }
 
 impl ConnectorStats {
     pub fn from_snapshot(s: &PsuSnapshot, conn: usize) -> Self {
-        let (pins, present) = s.pins(conn);
+        let (pins, have) = s.pins(conn);
+        let present = have.iter().any(|h| *h);
+        let complete = have.iter().all(|h| *h);
         let volts = s.get(idx::V12).filter(|v| *v > 6.0).unwrap_or(12.0);
         let sum_a: f32 = pins.iter().sum();
         let (mut max_a, mut max_pin, mut min_a) = (f32::MIN, 0, f32::MAX);
-        for (i, &v) in pins.iter().enumerate() {
+        for (i, &v) in pins.iter().enumerate().filter(|(i, _)| have[*i]) {
             if v > max_a {
                 max_a = v;
                 max_pin = i;
             }
             min_a = min_a.min(v);
         }
+        if !present {
+            (max_a, min_a) = (0.0, 0.0);
+        }
         let mean = sum_a / PINS as f32;
-        let deviation_pct = if mean > 0.5 {
+        let deviation_pct = if complete && mean > 0.5 {
             pins.iter().map(|v| (v - mean).abs()).fold(0.0, f32::max) / mean * 100.0
         } else {
             0.0
         };
         ConnectorStats {
             pins,
+            have,
             present,
+            complete,
             sum_a,
             watts: sum_a * volts,
             max_a,
             max_pin,
             min_a,
-            imbalance_a: max_a - min_a,
+            imbalance_a: if complete { max_a - min_a } else { 0.0 },
             deviation_pct,
         }
     }
@@ -700,19 +743,22 @@ impl Monitor {
                 if let Some(sm) = summary(s) {
                     self.power_peak = self.power_peak.max(sm.watts);
                 }
+                // Schon aktive Alarme fallen erst mit Abstand zur Grenze ab.
+                let oc_from = lim.overcurrent_threshold(self.fault(Fault::OverCurrent).active);
+                let imb_held = self.fault(Fault::Imbalance).active;
                 for c in 0..CONNECTORS {
                     let st = ConnectorStats::from_snapshot(s, c);
                     self.used[c] |= st.active();
                     for p in 0..PINS {
                         self.peaks[c][p] = self.peaks[c][p].max(st.pins[p]);
                     }
-                    if st.present && st.max_a >= lim.pin_limit_a {
+                    if st.present && st.max_a >= oc_from {
                         active[Fault::OverCurrent as usize] = true;
                     }
                     if st.present && worst_pin.is_none_or(|w| st.max_a > w.2) {
                         worst_pin = Some((c, st.max_pin, st.max_a));
                     }
-                    if lim.imbalance_level(&st) == 2 {
+                    if lim.imbalance_alarm(&st, imb_held) {
                         active[Fault::Imbalance as usize] = true;
                     }
                     if lim.imbalance_armed(&st) {
@@ -1047,6 +1093,216 @@ mod tests {
         cfg.limits.imbalance_min_load_a = 5.0;
         m3.update(Some(&low), &cfg);
         assert!(m3.fault(Fault::Imbalance).active);
+    }
+
+    /// Ein toter Pin (0 A, die anderen übernehmen) ist Schieflast; ein in
+    /// Afterburner abgeschalteter Pin (kein Wert) ist es nicht.
+    #[test]
+    fn dead_pin_vs_missing_pin() {
+        let cfg = Config::default();
+        // toter Pin: 5 × 9 A, Mittel 7,5 A, Abweichung 100 %
+        let dead = snap([9.0, 0.0, 9.0, 9.0, 9.0, 9.0], [0.0; 6]);
+        let st = ConnectorStats::from_snapshot(&dead, 0);
+        assert!(st.complete && (st.deviation_pct - 100.0).abs() < 0.01 && (st.imbalance_a - 9.0).abs() < 1e-5);
+        let mut m = Monitor::default();
+        m.update(Some(&dead), &cfg);
+        assert!(m.fault(Fault::Imbalance).active && !m.fault(Fault::OverCurrent).active);
+
+        // derselbe Stand, aber Pin 2 liefert keinen Wert: nicht bewertet
+        let mut missing = dead;
+        missing.vals[idx::PIN0 + 1] = None;
+        let st = ConnectorStats::from_snapshot(&missing, 0);
+        assert!(st.present && !st.complete && st.active());
+        assert_eq!(st.have, [true, false, true, true, true, true]);
+        assert_eq!((st.imbalance_a, st.deviation_pct), (0.0, 0.0));
+        assert_eq!((st.min_a, st.max_a), (9.0, 9.0));
+        assert!(!cfg.limits.imbalance_armed(&st));
+        assert_eq!(cfg.limits.imbalance_level(&st), 0);
+        for mode in [ImbalanceMode::Percent, ImbalanceMode::Amps] {
+            let mut cfg = cfg;
+            cfg.limits.imbalance_mode = mode;
+            let mut m = Monitor::default();
+            m.update(Some(&missing), &cfg);
+            assert!(!m.fault(Fault::Imbalance).active, "{mode:?}");
+            assert_eq!(m.status(Some(&missing), &cfg), Status::Warn); // 9 A ist gelb
+        }
+        // Überstrom gilt weiter für die vorhandenen Pins
+        missing.vals[idx::PIN0 + 4] = Some(9.6);
+        let mut m = Monitor::default();
+        assert!(m.update(Some(&missing), &cfg)[Fault::OverCurrent as usize]);
+        assert_eq!(m.memo(Fault::OverCurrent).unwrap().worst, Worst::Pin { conn: 0, pin: 4, amps: 9.6 });
+        assert!(!m.fault(Fault::Imbalance).active);
+        // ganz ohne Pinwerte: nichts vorhanden, keine Extremwerte
+        let mut none = PsuSnapshot::default();
+        none.vals[idx::PSU_W] = Some(300.0);
+        let st = ConnectorStats::from_snapshot(&none, 0);
+        assert!(!st.present && !st.complete);
+        assert_eq!((st.min_a, st.max_a, st.sum_a), (0.0, 0.0, 0.0));
+    }
+
+    /// Ein um die Grenze pendelnder Wert löst nur einmal aus.
+    #[test]
+    fn hysteresis_overcurrent() {
+        let cfg = Config::default();
+        let oc = Fault::OverCurrent as usize;
+        let pin = |a: f32| snap([a, 7.0, 7.0, 7.0, 7.0, 7.0], [0.0; 6]);
+        let mut m = Monitor::default();
+        assert!(!m.update(Some(&pin(9.19)), &cfg)[oc]);
+        assert!(m.update(Some(&pin(9.2)), &cfg)[oc]);
+        // pendelt um die Grenze: bleibt aktiv, keine neue Flanke
+        for a in [9.19, 9.21, 9.0, 9.3, 8.95] {
+            assert!(!m.update(Some(&pin(a)), &cfg)[oc], "{a}");
+            assert!(m.fault(Fault::OverCurrent).active, "{a}");
+        }
+        // 0,3 A unter der Grenze: Ende
+        m.update(Some(&pin(8.85)), &cfg);
+        assert!(!m.fault(Fault::OverCurrent).active && m.fault(Fault::OverCurrent).latched);
+        // dazwischen löst nichts aus, erst wieder ab der Grenze
+        assert!(!m.update(Some(&pin(9.1)), &cfg)[oc]);
+        assert!(!m.fault(Fault::OverCurrent).active);
+        assert!(m.update(Some(&pin(9.2)), &cfg)[oc]);
+        // kleine Grenze: höchstens 5 % Abstand
+        assert!((cfg.limits.overcurrent_threshold(true) - 8.9).abs() < 1e-4);
+        assert_eq!(cfg.limits.overcurrent_threshold(false), 9.2);
+        let low = Limits { pin_warn_a: 1.0, pin_limit_a: 2.0, ..Limits::default() };
+        assert!((low.overcurrent_threshold(true) - 1.9).abs() < 1e-5);
+    }
+
+    #[test]
+    fn hysteresis_imbalance() {
+        let imb = Fault::Imbalance as usize;
+        // Prozent: Mittel 6 A, ein Pin um `d` % darüber, die anderen gleichen aus
+        let dev = |d: f32, mean: f32| {
+            let hi = mean * (1.0 + d / 100.0);
+            let rest = (6.0 * mean - hi) / 5.0;
+            snap([hi, rest, rest, rest, rest, rest], [0.0; 6])
+        };
+        let cfg = Config::default(); // 30 % ab 20 A
+        let mut m = Monitor::default();
+        assert!(!m.update(Some(&dev(29.0, 6.0)), &cfg)[imb]);
+        assert!(m.update(Some(&dev(31.0, 6.0)), &cfg)[imb]);
+        for d in [29.0, 31.0, 28.0] {
+            assert!(!m.update(Some(&dev(d, 6.0)), &cfg)[imb], "{d}");
+            assert!(m.fault(Fault::Imbalance).active, "{d}");
+        }
+        // Mindestlast pendelt (Σ 19 A statt 20 A): bleibt aktiv
+        m.update(Some(&dev(31.0, 19.0 / 6.0)), &cfg);
+        assert!(m.fault(Fault::Imbalance).active);
+        // deutlich unter der Mindestlast (Σ 17 A): Ende
+        m.update(Some(&dev(31.0, 17.0 / 6.0)), &cfg);
+        assert!(!m.fault(Fault::Imbalance).active);
+        // ohne aktiven Alarm zählt die volle Mindestlast
+        assert!(!m.update(Some(&dev(31.0, 19.0 / 6.0)), &cfg)[imb]);
+        // 10 % unter der Grenze (26 % < 27 %): Ende
+        assert!(m.update(Some(&dev(31.0, 6.0)), &cfg)[imb]);
+        m.update(Some(&dev(26.0, 6.0)), &cfg);
+        assert!(!m.fault(Fault::Imbalance).active);
+
+        // Ampere: Grenze 3 A, Ende unter 2,7 A
+        let mut amps = Config::default();
+        amps.limits.imbalance_mode = ImbalanceMode::Amps;
+        let delta = |d: f32| snap([6.0 + d, 6.0, 6.0, 6.0, 6.0, 6.0], [0.0; 6]);
+        let mut m = Monitor::default();
+        assert!(m.update(Some(&delta(3.1)), &amps)[imb]);
+        assert!(!m.update(Some(&delta(2.8)), &amps)[imb]);
+        assert!(m.fault(Fault::Imbalance).active);
+        m.update(Some(&delta(2.6)), &amps);
+        assert!(!m.fault(Fault::Imbalance).active);
+    }
+
+    /// Mehrere Alarme im selben Stand lösen gemeinsam aus; Überstrom auch
+    /// auf Stecker 2.
+    #[test]
+    fn simultaneous_alarms_and_connector_2() {
+        let cfg = Config::default();
+        let mut m = Monitor::default();
+        m.update(Some(&snap([7.0; 6], [0.0; 6])), &cfg);
+        // Stecker 2: Pin 5 über der Grenze, Pin 2 tot, dazu das Alarm-Flag von Stecker 1
+        let mut s = snap([7.0; 6], [9.0, 0.0, 9.0, 9.0, 9.6, 9.0]);
+        s.vals[idx::ALARM0] = Some(1.0);
+        let raised = m.update_at(Some(&s), &cfg, at(1000, 20, 15));
+        assert_eq!(raised, [true, false, true, true, false]);
+        assert_eq!(m.memo(Fault::OverCurrent).unwrap().worst, Worst::Pin { conn: 1, pin: 4, amps: 9.6 });
+        assert!(matches!(m.memo(Fault::Imbalance).unwrap().worst, Worst::Imbalance { mode: ImbalanceMode::Percent, .. }));
+        assert_eq!(m.status(Some(&s), &cfg), Status::Alarm);
+        assert!(m.used[1] && m.show_fault(Fault::Alarm2));
+        // unverändert: keine neue Flanke
+        assert_eq!(m.update_at(Some(&s), &cfg, at(2000, 20, 15)), [false; FAULT_COUNT]);
+        // Verbindung weg: alles inaktiv, aber gehalten; „keine Daten“ kommt dazu
+        let raised = m.update_at(None, &cfg, at(3000, 20, 15));
+        assert_eq!(raised, [false, false, false, false, true]);
+        assert!(FAULTS.iter().all(|f| m.fault(*f).latched || *f == Fault::Alarm2));
+        assert_eq!(m.memo(Fault::OverCurrent).unwrap().duration_s(false, 99_000), 2);
+    }
+
+    /// Unsinnige Werte dürfen nichts zum Absturz bringen; fehlende oder
+    /// unplausible 12 V werden durch die Nennspannung ersetzt.
+    #[test]
+    fn implausible_values() {
+        let cfg = Config::default();
+        for bad in [f32::NAN, f32::INFINITY, -5.0, 1.0e29] {
+            let s = snap([bad, 7.0, 7.0, 7.0, 7.0, 7.0], [0.0; 6]);
+            let mut m = Monitor::default();
+            m.update(Some(&s), &cfg);
+            let _ = (m.status(Some(&s), &cfg), summary(&s), m.record_power(1, Some(&s)));
+            assert!(!m.fault(Fault::NoData).active, "{bad}");
+            assert!(!m.peaks[0][0].is_nan(), "{bad}");
+        }
+        // NaN allein löst nichts aus und zählt nicht als Leistung
+        let nan = snap([f32::NAN, 7.0, 7.0, 7.0, 7.0, 7.0], [0.0; 6]);
+        let mut m = Monitor::default();
+        assert_eq!(m.update(Some(&nan), &cfg), [false; FAULT_COUNT]);
+        m.record_power(1, Some(&nan));
+        assert_eq!(m.history.latest(), None);
+        // ein negativer Pin ist Schieflast, kein Überstrom
+        let mut m = Monitor::default();
+        assert_eq!(m.update(Some(&snap([-5.0, 7.0, 7.0, 7.0, 7.0, 7.0], [0.0; 6])), &cfg), [false, false, false, true, false]);
+
+        // 12 V fehlt, ist 0 oder Unsinn: mit 12,0 V rechnen
+        let mut s = snap([5.0; 6], [0.0; 6]);
+        for v in [None, Some(0.0), Some(3.3), Some(f32::NAN)] {
+            s.vals[idx::V12] = v;
+            assert!((ConnectorStats::from_snapshot(&s, 0).watts - 360.0).abs() < 1e-3, "{v:?}");
+        }
+        s.vals[idx::V12] = Some(11.5);
+        assert!((ConnectorStats::from_snapshot(&s, 0).watts - 345.0).abs() < 1e-3);
+        // Alarm-Quelle fehlt: kein Alarm, Rest läuft
+        s.vals[idx::ALARM0] = None;
+        let mut m = Monitor::default();
+        assert_eq!(m.update(Some(&s), &cfg), [false; FAULT_COUNT]);
+        assert_eq!(s.alarm(0), None);
+    }
+
+    /// Einstellungen ändern, während ein Alarm aktiv ist (die App wertet
+    /// danach sofort neu aus und verwirft die Flanken: kein Ton).
+    #[test]
+    fn settings_change_while_alarm_is_active() {
+        let mut cfg = Config::default();
+        let hot = snap([9.5, 7.0, 7.0, 7.0, 7.0, 7.0], [0.0; 6]);
+        let oc = Fault::OverCurrent as usize;
+        let mut m = Monitor::default();
+        assert!(m.update(Some(&hot), &cfg)[oc]);
+        // Grenze angehoben: der Alarm endet sofort (9,5 A liegt unter 10 A − 0,3 A), bleibt gehalten
+        cfg.limits.pin_limit_a = 10.0;
+        assert!(!m.update(Some(&hot), &cfg)[oc]);
+        assert_eq!(m.fault(Fault::OverCurrent), FaultState { active: false, latched: true });
+        // Grenze wieder gesenkt: neue Flanke mit neuem Gedächtnis
+        cfg.limits.pin_limit_a = 9.2;
+        assert!(m.update_at(Some(&hot), &cfg, at(5000, 8, 0))[oc]);
+        assert_eq!(m.memo(Fault::OverCurrent).unwrap().start_ms, 5000);
+        // Halten abgeschaltet, Alarm noch aktiv: bleibt aktiv, verschwindet mit dem Ereignis
+        cfg.alarms[oc].latch = false;
+        m.update(Some(&hot), &cfg);
+        assert!(m.fault(Fault::OverCurrent).active);
+        // Alarm abgeschaltet: sofort weg, samt Gedächtnis
+        cfg.alarms[oc].enabled = false;
+        m.update(Some(&hot), &cfg);
+        assert_eq!(m.fault(Fault::OverCurrent), FaultState::default());
+        assert!(m.memo(Fault::OverCurrent).is_none());
+        assert_eq!(m.status(Some(&hot), &cfg), Status::Warn); // der Pin ist weiter rot
+        // wieder eingeschaltet: zählt als neuer Alarm
+        cfg.alarms[oc].enabled = true;
+        assert!(m.update(Some(&hot), &cfg)[oc]);
     }
 
     #[test]
