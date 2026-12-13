@@ -19,6 +19,11 @@ The same load cycle in the minimal view:
 
 ![Minimal view: only the pin bars, connector power and one status field](docs/minimal.gif)
 
+Four more [skins](#skins) change the look, from a hexagon radar to a flat strip for the edge of
+a screen:
+
+![Hex radar skin: the six pins as the corners of a hexagon](docs/skins/radar.png)
+
 ## Requirements
 
 - Windows 11
@@ -167,13 +172,30 @@ returns to the full view. The window keeps its height, and the choice is remembe
 Right-click → *Skin* or the **S** key changes the look. The data, limits, alarms and tooltips are
 the same in every skin, and each one has a full and a minimal view. The choice is remembered.
 
-| Skin | Look |
-|---|---|
-| **Classic** | The layout shown above. |
-| **Stealth** | Segmented pin bars, connector power in large type, slanted status fields, angled window corners. |
-| **Harness** | Six horizontal wires run into the connector on the right; each contact shows its pin's current. |
-| **Hex radar** | The six pins as the corners of a hexagon. An even load gives a regular hexagon, imbalance distorts it, and a pin above the limit pokes through the dashed red ring. |
-| **Strip** | A flat bar for the edge of a screen: one status field, small pin bars, connector power and up to three metrics. |
+**Classic** is the layout shown above. The pictures of the other four show their full and minimal
+view at the same moment: high load, pin 3 in the yellow range.
+
+**Stealth:** segmented pin bars, connector power in large type, slanted status fields and angled
+window corners.
+
+![Stealth skin, full view](docs/skins/stealth.png) ![Stealth skin, minimal view](docs/skins/stealth-minimal.png)
+
+**Harness:** six horizontal wires run into the connector on the right; each contact shows its
+pin's current.
+
+![Harness skin, full view](docs/skins/harness.png) ![Harness skin, minimal view](docs/skins/harness-minimal.png)
+
+**Hex radar:** the six pins as the corners of a hexagon. An even load gives a regular hexagon,
+imbalance distorts it, and a pin above the limit pokes through the dashed red ring.
+
+![Hex radar skin, full view](docs/skins/radar.png) ![Hex radar skin, minimal view](docs/skins/radar-minimal.png)
+
+**Strip:** a flat bar for the edge of a screen: one status field, small pin bars, connector power
+and up to three metrics.
+
+![Strip skin, full view](docs/skins/strip.png)
+
+![Strip skin, minimal view](docs/skins/strip-minimal.png)
 
 In the new skins the window frame shows the overall state: red while an alarm is active, orange
 while one is latched. The connection dot sits in front of the title. Clicking a status field or
