@@ -11,7 +11,7 @@ PinGuard is made to sit on a second monitor while you game, so it is built to co
   that are shared with other programs)
 - **0.03 % CPU** on average (about 4 ms of work per second, 4 threads)
 - **No GPU load at all**: no Direct3D, no overlay hooks, no animation loop. It only redraws when new data arrives
-- A single **~340 KB** EXE, with no installer and no runtime
+- A single **~400 KB** EXE, with no installer and no runtime
 
 ![Full view: live pin currents rising until pin 3 triggers an overcurrent alarm, which stays latched](docs/demo.gif)
 
@@ -141,9 +141,10 @@ Note: PSU power is the DC output power. The draw from the wall is roughly PSU po
 - **Minimal view / minimize / close:** buttons appear at the top right while the mouse is over the
   window.
 - **M key:** switch between the full and the minimal view (while the window is active).
+- **S key:** switch to the next skin (while the window is active).
 - **Click the status line or the connection dot:** clear latched alarms.
 - **Double-click:** reset the peaks.
-- **Right-click:** menu with reset, *Limits and alarms …*, *Minimal view*, *Always on top*,
+- **Right-click:** menu with reset, *Limits and alarms …*, *Minimal view*, *Skin*, *Always on top*,
   *Minimize to notification area*, *Start with Windows*, *Start minimized*, *Language*,
   *Event log* and *Exit*.
 - **Start minimized:** available while *Start with Windows* is on. PinGuard then starts
@@ -160,6 +161,41 @@ active (further alarms as "+1", "+2" …), or an orange outline while an alarm i
 to Afterburner is part of this field, so a lost connection shows up there. Hover over the field to
 see every alarm's state, and click it to clear latched alarms. The same button, key or menu item
 returns to the full view. The window keeps its height, and the choice is remembered.
+
+### Skins
+
+Right-click → *Skin* or the **S** key changes the look. The data, limits, alarms and tooltips are
+the same in every skin, and each one has a full and a minimal view. The choice is remembered.
+
+| Skin | Look |
+|---|---|
+| **Classic** | The layout shown above. |
+| **Stealth** | Segmented pin bars, connector power in large type, slanted status fields, angled window corners. |
+| **Harness** | Six horizontal wires run into the connector on the right; each contact shows its pin's current. |
+| **Hex radar** | The six pins as the corners of a hexagon. An even load gives a regular hexagon, imbalance distorts it, and a pin above the limit pokes through the dashed red ring. |
+| **Strip** | A flat bar for the edge of a screen: one status field, small pin bars, connector power and up to three metrics. |
+
+In the new skins the window frame shows the overall state: red while an alarm is active, orange
+while one is latched. The connection dot sits in front of the title. Clicking a status field or
+the dot clears latched alarms, as in the classic skin.
+
+What differs from the classic skin:
+
+- Connector power is always the large figure (unless you hide it); the remaining metrics you have
+  enabled follow next to it. The strip shows the first three of: highest pin, imbalance, PSU
+  power, temperature, efficiency, fan, total current, load, GPU power.
+- The rails are one line of voltage and current without a heading; the tooltip names the rail.
+- The strip has no rails and no history chart. In its minimal view the metrics are
+  dropped.
+- With two connectors in use, the hex radar draws connector 2 as a light outline over connector 1
+  and shows both values at every corner.
+- The skins with angled corners (Stealth, Hex radar, Strip) have no window shadow.
+
+The window keeps its scale when you switch, so the strip is as wide as the other skins and a
+quarter as high.
+
+All skins need the same memory. Stealth, Harness and Hex radar take about one and a half times
+the CPU time of the classic skin for each redraw, the strip less than half.
 
 ### Tray
 

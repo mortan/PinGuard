@@ -125,6 +125,9 @@ pub struct Texts {
     pub menu_autostart: &'static str,
     pub menu_autostart_min: &'static str,
     pub menu_minimal: &'static str,
+    /// Untermenü der Skins und ihre Namen (Reihenfolge wie `render::SKINS`)
+    pub menu_skin: &'static str,
+    pub skin_names: [&'static str; 5],
     pub menu_exit: &'static str,
 
     // Fensterknöpfe (Tooltips)
@@ -227,6 +230,8 @@ static DE: Texts = Texts {
     menu_autostart: "Mit Windows starten",
     menu_autostart_min: "Minimiert starten",
     menu_minimal: "Minimalansicht	M",
+    menu_skin: "Skin\tS",
+    skin_names: ["Klassisch", "Stealth", "Kabelbaum", "Hex-Radar", "Leiste"],
     menu_exit: "Beenden",
     btn_minimize: "Minimieren",
     btn_minimize_tray: "In den Infobereich minimieren",
@@ -334,6 +339,8 @@ static EN: Texts = Texts {
     menu_autostart: "Start with Windows",
     menu_autostart_min: "Start minimized",
     menu_minimal: "Minimal view	M",
+    menu_skin: "Skin\tS",
+    skin_names: ["Classic", "Stealth", "Harness", "Hex radar", "Strip"],
     menu_exit: "Exit",
     btn_minimize: "Minimize",
     btn_minimize_tray: "Minimize to tray",

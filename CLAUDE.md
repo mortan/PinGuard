@@ -16,6 +16,11 @@ version used 43 MB WS, 74 MB private, 21 threads. The first alarm sound loads th
 +0.7 MB private and +4 threads until exit; nothing changes before an alarm sound has played.
 Re-measure after changes to drawing or polling.
 
+Skins (release build, `--mock`, which redraws twice a second, 826 px wide at 144 DPI, 120 s, all
+five at once): classic 14.1 MB working set, 2.9 MB private, 0.045 % CPU; Stealth 15.5 / 3.1 /
+0.063 %; Harness 13.2 / 2.9 / 0.063 %; Hex radar 15.9 / 3.2 / 0.072 %; Strip 13.1 / 2.9 / 0.018 %;
+4 threads each. Compare skins only within one such run, not with the live figures above.
+
 Thresholds: 12V-2x6 spec allows 9.2 A per pin (≈ 8.3 A/pin at 600 W). Default colors: green < 8.5 A,
 yellow 8.5–9.2 A, red ≥ 9.2 A, full scale 12 A. Imbalance defaults to percent (30 % above 20 A);
 sound is on by default for overcurrent and the PSU alarms. Active alarms clear with hysteresis
@@ -25,7 +30,7 @@ evaluated when all six pins of a connector have values.
 ## Build and test
 
 ```bash
-cargo build --release      # target\release\pinguard.exe (~340 KB, no console window)
+cargo build --release      # target\release\pinguard.exe (~400 KB, no console window)
 cargo test
 cargo clippy --all-targets                  # and again with --features sim (see below)
 cargo run -- --mock        # fake data, no hardware needed (--mock2: both connectors in use)
@@ -54,7 +59,7 @@ cargo run --features sim -- --sim [SCENARIO]   # fake Afterburner (console), see
 |---|---|
 | Before every commit | `cargo test`, `cargo clippy --all-targets`, `cargo clippy --all-targets --features sim`; no errors, no warnings |
 | Change to `model.rs`, `source/` or the alarm handling in `main.rs` | in addition the simulator scenarios of the affected catalog group against a test instance (A data source, B measured values; for alarm reactions part 3 of the protocol) |
-| Change to `render.rs`, `tray.rs`, `tip.rs` or the polling rate | in addition a visual check with `ok`, `multi`, `dual`, `missing-pin` and the resource measurement (part 6) |
+| Change to `render.rs`, `render/skins.rs`, `tray.rs`, `tip.rs` or the polling rate | in addition a visual check with `ok`, `multi`, `dual`, `missing-pin` and the resource measurement (part 6); for shared drawing code or a skin in every skin (step 3.10) |
 | Before a release (version bump) | the whole checklist, parts 2 to 6, results in the table of the protocol |
 | New Afterburner version or PSU firmware | part 4 |
 
@@ -76,7 +81,9 @@ cargo run --features sim -- --sim [SCENARIO]   # fake Afterburner (console), see
 src/
   main.rs          window, message loop, timer, DPI, hit test, menu
   model.rs         PsuSnapshot, metrics, peaks, faults, alarm memory, history ring buffer, limits
-  render.rs        layout + drawing (GDI+/GDI), colors
+  render.rs        layout + drawing (GDI+/GDI), colors; the classic skin, shared metric and
+                   tooltip texts, skin choice (`Skin`)
+  render/skins.rs  the other skins (Stealth, Harness, Hex radar, Strip): layout, hit areas, drawing
   i18n.rs          all visible texts (German/English), number format, language choice
   settings.rs      INI persistence (%APPDATA%\PinGuard\pinguard.ini)
   settings_dlg.rs  native Win32 settings dialog (in-memory template)
@@ -101,6 +108,12 @@ src/
 - Data access stays behind `PsuSource` so a direct HID source can replace Afterburner later.
   Nothing may ever be sent to the PSU outside the whitelist in `docs/plan-data-sources.md`.
 - Keep dependencies minimal (currently only the `windows` crate); release profile is size-optimized.
+
+- **Skins share everything but geometry and style.** A skin describes its areas in
+  `skins::layout`; drawing, tooltips and click areas read that one description. Values, labels and
+  tooltip texts come from the shared helpers in `render.rs` (`metric_text`, `*_hint`), so a new
+  metric or alarm shows up in every skin. Skins use only fonts that ship with Windows (Bahnschrift)
+  and only fills, polygons and linear gradients: no blur, glow or animation.
 
 ## Conventions
 

@@ -10,7 +10,8 @@ When to run what:
 - **After a change to `model.rs`, `source/` or the alarm handling in `main.rs`:** the simulator
   scenarios of the affected catalog group (A or B), for alarm reactions part 3.
 - **After a change to drawing, tray, tooltips or the polling rate:** a visual check with `ok`,
-  `multi`, `dual` and `missing-pin`, and the resource measurement (part 6).
+  `multi`, `dual` and `missing-pin`, and the resource measurement (part 6). After a change to
+  shared drawing code or to a skin, in every skin (step 3.10).
 - **Before a release:** the whole checklist, parts 2 to 6, with the results in the table at the end.
 - **After an Afterburner or PSU firmware update:** part 4.
 
@@ -82,6 +83,7 @@ Rules:
 | C7 | Settings changed while an alarm is active | Test `settings_change_while_alarm_is_active`; Manual 3.7 |
 | C8 | Minimized: nothing drawn, alarms still react | Manual 3.2 |
 | C9 | Minimal view, both languages | Tests `minimal_view`, `hints_english`, `english_labels_fit`; Manual 3.9 |
+| C10 | Skins: every skin in full and minimal view, one and two connectors, both languages; switching keeps the window scale | Tests `layouts_stay_inside_the_window`, `regions_and_hints`, `window_buttons_inside_the_outline`, `texts_fit`, `roundtrip`; Manual 3.10 |
 
 ### D. Environment
 
@@ -168,6 +170,7 @@ With the simulator running. Settings are changed in right-click → *Limits and 
 | 3.7 | C7 | Play `overcurrent`; while it is red, open the dialog and raise *Pin red* to 10 A, confirm. Then lower it back during the next run. | Alarm ends on confirming; no beep when a changed setting makes an alarm appear. | ☐ |
 | 3.8 | B4 | Set *Imbalance measured as* to amps. Play `imbalance`, then `dead-pin`. | `imbalance` raises no alarm (2.4 A difference), `dead-pin` does (9 A). | ☐ |
 | 3.9 | C9 | Press **M** for the minimal view, play `multi`. Switch the language and play it again. | Status field shows the first alarm and "+2"; all texts fit in both languages. | ☐ |
+| 3.10 | C10 | Press **S** to go through all skins while `ok`, `multi`, `dual` and `missing-pin` play; in each skin also press **M**. Hover the top right corner, click a latched status field, minimize, switch the skin from the tray menu and restore. | Every skin shows the same values and alarms as the classic one; frame red while an alarm is active, orange while latched; window buttons appear inside the window; the click clears the latch; the window keeps its scale and comes back in the shape of the new skin. | ☐ |
 
 ## 4. Real Afterburner and PSU
 

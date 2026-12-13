@@ -24,7 +24,7 @@ mod tray;
 
 use i18n::{Lang, LangPref};
 use model::Monitor;
-use render::{Renderer, View};
+use render::{Renderer, Skin, View};
 use settings::Settings;
 use source::{mahm::MahmSource, mock::MockSource, PsuSource, Reading};
 
@@ -60,6 +60,9 @@ const CMD_TRAY: usize = 12;
 const CMD_AUTOSTART: usize = 13;
 const CMD_MINIMAL: usize = 14;
 const CMD_AUTOSTART_MIN: usize = 15;
+/// Skins in der Reihenfolge von `render::SKINS` (zusammenhängend, für
+/// `CheckMenuRadioItem`)
+const CMD_SKIN0: usize = 20;
 const CLASS: PCWSTR = w!("PinGuardWindow");
 
 struct App {
@@ -76,6 +79,9 @@ struct App {
     tray: tray::Tray,
     /// Registrierte Nachricht `TaskbarCreated` (Explorer neu gestartet)
     taskbar_msg: u32,
+    /// Skin oder Ansicht wurden gewechselt, während das Fenster minimiert
+    /// war: beim Wiederherstellen die Größe aus `settings.rect` übernehmen.
+    resize_on_restore: bool,
 }
 
 impl App {
@@ -115,14 +121,14 @@ impl App {
             };
             return Some(render::Hint { id: 400 + b as u32, text: text.to_string() });
         }
-        let view = View { reading: &self.reading, monitor: &self.monitor, config: &self.settings.config, source_name: self.source.name(), now_ms: now_ms(), mean_legend: self.renderer.mean_legend, minimal: self.renderer.minimal };
+        let view = View { reading: &self.reading, monitor: &self.monitor, config: &self.settings.config, source_name: self.source.name(), now_ms: now_ms(), mean_legend: self.renderer.mean_legend, minimal: self.renderer.minimal, skin: self.renderer.skin };
         render::hint_at(bx, by, &view)
     }
 
     /// Fensterknopf an dieser Stelle, falls die Knöpfe gerade zu sehen sind.
     fn button_at(&self, bx: f32, by: f32) -> Option<render::WinButton> {
         if self.renderer.chrome.shown {
-            render::button_at(bx, by, self.renderer.minimal)
+            render::button_at(bx, by, self.renderer.skin, self.renderer.minimal)
         } else {
             None
         }
@@ -132,7 +138,7 @@ impl App {
     /// hervorheben; zeichnet nur bei einer Änderung neu.
     fn update_chrome(&mut self, hwnd: HWND) {
         let chrome = match self.cursor(hwnd) {
-            Some((_, (bx, by))) => render::Chrome { shown: true, hot: render::button_at(bx, by, self.renderer.minimal) },
+            Some((_, (bx, by))) => render::Chrome { shown: true, hot: render::button_at(bx, by, self.renderer.skin, self.renderer.minimal) },
             None => render::Chrome::default(),
         };
         if chrome != self.renderer.chrome {
@@ -293,7 +299,7 @@ impl App {
             _ => None,
         };
         let status = self.monitor.status(snap, &self.settings.config);
-        let view = View { reading: &self.reading, monitor: &self.monitor, config: &self.settings.config, source_name: self.source.name(), now_ms: now_ms(), mean_legend: self.renderer.mean_legend, minimal: self.renderer.minimal };
+        let view = View { reading: &self.reading, monitor: &self.monitor, config: &self.settings.config, source_name: self.source.name(), now_ms: now_ms(), mean_legend: self.renderer.mean_legend, minimal: self.renderer.minimal, skin: self.renderer.skin };
         let tip = render::tray_tip(&view);
         self.tray.set(status, &tip);
     }
@@ -319,19 +325,42 @@ impl App {
         }
     }
 
-    /// Zwischen voller und Minimalansicht umschalten. Höhe und Ecke oben
-    /// links bleiben, die Breite folgt dem Seitenverhältnis der Ansicht.
+    /// Zwischen voller und Minimalansicht umschalten.
     fn set_minimal(&mut self, hwnd: HWND, minimal: bool) {
+        self.set_view(hwnd, self.settings.skin, minimal);
+    }
+
+    /// Skin und Ansicht einstellen. Die Ecke oben links und der Maßstab
+    /// (Pixel je Basiseinheit) bleiben, Breite und Höhe folgen dem
+    /// Basisraster der neuen Ansicht; bei gleicher Basishöhe bleibt also die
+    /// Höhe.
+    fn set_view(&mut self, hwnd: HWND, skin: Skin, minimal: bool) {
+        let (_, old_h) = render::base_size(self.settings.skin, self.settings.minimal);
+        let (bw, bh) = render::base_size(skin, minimal);
+        self.settings.skin = skin;
         self.settings.minimal = minimal;
+        self.renderer.skin = skin;
         self.renderer.minimal = minimal;
         self.tip_leave(hwnd);
+        let size = |h: i32| {
+            let k = h as f32 / old_h;
+            ((k * bw).round() as i32, (k * bh).round() as i32)
+        };
         unsafe {
             let mut r = RECT::default();
-            if !IsIconic(hwnd).as_bool() && GetWindowRect(hwnd, &mut r).is_ok() {
-                let (bw, bh) = render::base_size(minimal);
-                let w = ((r.bottom - r.top) as f32 * bw / bh).round() as i32;
-                let _ = SetWindowPos(hwnd, None, r.left, r.top, w, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            if IsIconic(hwnd).as_bool() {
+                // Minimiert: nur die gemerkte Größe umrechnen, das Fenster
+                // folgt beim Wiederherstellen (WM_SIZE).
+                if let Some((x, y, _, h)) = self.settings.rect {
+                    let (w, h) = size(h);
+                    self.settings.rect = Some((x, y, w, h));
+                    self.resize_on_restore = true;
+                }
+            } else if GetWindowRect(hwnd, &mut r).is_ok() {
+                let (w, h) = size(r.bottom - r.top);
+                let _ = SetWindowPos(hwnd, None, r.left, r.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             }
+            apply_shape(hwnd, skin, minimal, true);
             let _ = InvalidateRect(hwnd, None, false);
         }
         self.save_rect(hwnd);
@@ -392,8 +421,35 @@ fn in_status(app: &App, x: i32, y: i32) -> bool {
     if app.button_at(bx, by).is_some() {
         return true;
     }
-    let minimal = app.renderer.minimal;
-    render::status_hit(bx, by, minimal) || !minimal && render::link_hit(bx, by, &app.settings.config, &app.monitor)
+    let view = View { reading: &app.reading, monitor: &app.monitor, config: &app.settings.config, source_name: app.source.name(), now_ms: now_ms(), mean_legend: app.renderer.mean_legend, minimal: app.renderer.minimal, skin: app.renderer.skin };
+    render::clears_at(bx, by, &view)
+}
+
+/// Fensterform des Skins: Skins mit schrägen Ecken bekommen eine Region
+/// (damit entfallen Rundung, Rahmen und Schatten von Windows), die übrigen
+/// die abgerundeten Ecken von Windows 11. `corners`: auch die Eckenvorgabe
+/// setzen (beim Start und beim Wechsel), sonst nur die Region an die
+/// aktuelle Fenstergröße anpassen.
+unsafe fn apply_shape(hwnd: HWND, skin: Skin, minimal: bool, corners: bool) {
+    let shape = render::window_shape(skin, minimal);
+    if corners {
+        let pref = if shape.is_empty() { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as _, 4);
+        if shape.is_empty() {
+            SetWindowRgn(hwnd, None, true);
+        }
+    }
+    let mut r = RECT::default();
+    if shape.is_empty() || IsIconic(hwnd).as_bool() || GetWindowRect(hwnd, &mut r).is_err() {
+        return;
+    }
+    // Die ganze Fensterfläche ist Client (WM_NCCALCSIZE): Region in
+    // Fensterkoordinaten, skaliert wie das Layout.
+    let (bw, bh) = render::base_size(skin, minimal);
+    let (kx, ky) = ((r.right - r.left) as f32 / bw, (r.bottom - r.top) as f32 / bh);
+    let pts: Vec<POINT> = shape.iter().map(|(x, y)| POINT { x: (x * kx).round() as i32, y: (y * ky).round() as i32 }).collect();
+    // Das Fenster übernimmt die Region und gibt sie selbst frei.
+    SetWindowRgn(hwnd, CreatePolygonRgn(&pts, WINDING), true);
 }
 
 /// Sprache der Oberfläche nach Windows-Anzeigesprache.
@@ -443,6 +499,15 @@ unsafe fn show_menu(hwnd: HWND, app: &mut App, mut pt: POINT) {
         None => MF_UNCHECKED | MF_GRAYED,
     };
     append(menu, MF_STRING | min_flags, CMD_AUTOSTART_MIN, tx.menu_autostart_min);
+    // Untermenü Skin; wird mit dem Hauptmenü zerstört.
+    if let Ok(sub) = CreatePopupMenu() {
+        for (i, skin) in render::SKINS.iter().enumerate() {
+            append(sub, MF_STRING, CMD_SKIN0 + i, skin.title());
+        }
+        let last = CMD_SKIN0 + render::SKIN_COUNT - 1;
+        let _ = CheckMenuRadioItem(sub, CMD_SKIN0 as u32, last as u32, (CMD_SKIN0 + app.settings.skin as usize) as u32, MF_BYCOMMAND.0);
+        append(menu, MF_POPUP, sub.0 as usize, tx.menu_skin);
+    }
     // Untermenü Sprache; wird mit dem Hauptmenü zerstört.
     if let Ok(sub) = CreatePopupMenu() {
         for (i, name) in [tx.menu_lang_auto, i18n::NAME_DE, i18n::NAME_EN].iter().enumerate() {
@@ -534,6 +599,10 @@ unsafe fn show_menu(hwnd: HWND, app: &mut App, mut pt: POINT) {
                 let _ = windows::Win32::UI::Shell::ShellExecuteW(hwnd, w!("open"), PCWSTR(exe.as_ptr()), PCWSTR(args.as_ptr()), None, SW_SHOWNORMAL);
             }
         }
+        c if (CMD_SKIN0..CMD_SKIN0 + render::SKIN_COUNT).contains(&c) => {
+            app.set_view(hwnd, render::SKINS[c - CMD_SKIN0], app.settings.minimal);
+            app.update_chrome(hwnd);
+        }
         c if (CMD_LANG0..CMD_LANG0 + LANG_PREFS.len()).contains(&c) => {
             // Wirkt sofort: Fenster, Menü, Tooltips und Dialog lesen die
             // Texte bei jeder Verwendung neu.
@@ -594,7 +663,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
                 let (w, h) = client_size(hwnd);
-                let view = View { reading: &app.reading, monitor: &app.monitor, config: &app.settings.config, source_name: app.source.name(), now_ms: now_ms(), mean_legend: app.renderer.mean_legend, minimal: app.renderer.minimal };
+                let view = View { reading: &app.reading, monitor: &app.monitor, config: &app.settings.config, source_name: app.source.name(), now_ms: now_ms(), mean_legend: app.renderer.mean_legend, minimal: app.renderer.minimal, skin: app.renderer.skin };
                 app.renderer.render(dc, w, h, &view);
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
@@ -659,6 +728,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 app.update_chrome(hwnd);
                 LRESULT(0)
             }
+            // Taste S wechselt zum nächsten Skin
+            WM_KEYDOWN if wp.0 == 'S' as usize && lp.0 & (1 << 30) == 0 => {
+                let next = render::SKINS[(app.settings.skin as usize + 1) % render::SKIN_COUNT];
+                app.set_view(hwnd, next, app.settings.minimal);
+                app.update_chrome(hwnd);
+                LRESULT(0)
+            }
             WM_NCLBUTTONDBLCLK if wp.0 == HTCAPTION as usize => {
                 app.monitor.clear_peaks();
                 app.invalidate(hwnd);
@@ -688,6 +764,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         }
                     }
                 } else {
+                    if std::mem::take(&mut app.resize_on_restore) {
+                        if let Some((_, _, w, h)) = app.settings.rect {
+                            let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        }
+                    }
+                    apply_shape(hwnd, app.renderer.skin, app.renderer.minimal, false);
                     let _ = InvalidateRect(hwnd, None, false);
                 }
                 app.minimized = minimized;
@@ -702,7 +784,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_SIZING => {
                 // Seitenverhältnis des Layouts beibehalten (keine leeren Ränder).
                 let r = &mut *(lp.0 as *mut RECT);
-                let (bw, bh) = render::base_size(app.renderer.minimal);
+                let (bw, bh) = render::base_size(app.renderer.skin, app.renderer.minimal);
                 let ratio = bw / bh;
                 let edge = wp.0 as u32;
                 if edge == WMSZ_TOP || edge == WMSZ_BOTTOM {
@@ -720,7 +802,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_GETMINMAXINFO => {
                 let mmi = &mut *(lp.0 as *mut MINMAXINFO);
                 let dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-                let (bw, bh) = render::base_size(app.renderer.minimal);
+                let (bw, bh) = render::base_size(app.renderer.skin, app.renderer.minimal);
                 mmi.ptMinTrackSize = POINT { x: (bw * 0.5 * dpi) as i32, y: (bh * 0.5 * dpi) as i32 };
                 LRESULT(0)
             }
@@ -798,6 +880,7 @@ fn main() -> Result<()> {
         let period = source.period_ms();
         let Some(mut renderer) = Renderer::new() else { return Ok(()) };
         renderer.minimal = settings.minimal;
+        renderer.skin = settings.skin;
 
         let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
         let wc = WNDCLASSEXW {
@@ -813,11 +896,11 @@ fn main() -> Result<()> {
         RegisterClassExW(&wc);
 
         let dpi = GetDpiForSystem().max(96) as f32 / 96.0;
-        let (bw, bh) = render::base_size(settings.minimal);
+        let (bw, bh) = render::base_size(settings.skin, settings.minimal);
         let (dw, dh) = ((bw * 1.25 * dpi) as i32, (bh * 1.25 * dpi) as i32);
         let (x, y, w, h) = match settings.rect {
-            // Höhe ist in beiden Ansichten gleich: Breite daraus ableiten,
-            // falls die Ansicht z. B. von Hand in der INI umgestellt wurde.
+            // Breite aus der Höhe ableiten, falls Ansicht oder Skin z. B. von
+            // Hand in der INI umgestellt wurden.
             Some((x, y, w, h)) if on_screen(x, y, w, 10) => (x, y, (h as f32 * bw / bh).round() as i32, h),
             _ => (CW_USEDEFAULT, CW_USEDEFAULT, dw, dh),
         };
@@ -849,6 +932,7 @@ fn main() -> Result<()> {
             taskbar_msg: RegisterWindowMessageW(w!("TaskbarCreated")),
             tip_region: None,
             tip_base: (0.0, 0.0),
+            resize_on_restore: false,
         });
         app.renderer.set_dpi(GetDpiForWindow(hwnd));
         app.update_monitor();
@@ -856,15 +940,16 @@ fn main() -> Result<()> {
         app.sync_tray();
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(app) as isize);
 
-        // Abgerundete Ecken, dunkler Rahmen (Windows 11).
-        let round = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
+        // Dunkler Rahmen (Windows 11); die Ecken folgen dem Skin, siehe unten.
         let dark: BOOL = TRUE;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
         let border: u32 = 0x00302A26; // COLORREF (BGR)
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as _, 4);
         // Rahmen neu berechnen lassen (WM_NCCALCSIZE greift jetzt)
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+        if let Some(app) = self::app(hwnd) {
+            apply_shape(hwnd, app.renderer.skin, app.renderer.minimal, true);
+        }
 
         SetTimer(hwnd, TIMER_ID, period, None);
         // Minimiert: WM_SIZE blendet das Fenster mit Tray-Symbol zusätzlich

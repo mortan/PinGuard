@@ -17,6 +17,36 @@ use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::GdiPlus::*;
 
+mod skins;
+
+/// Aussehen der Oberfläche (INI `skin`). `Classic` ist das ursprüngliche
+/// Layout in diesem Modul, die übrigen zeichnet `skins.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Skin {
+    #[default]
+    Classic = 0,
+    Stealth = 1,
+    Harness = 2,
+    Radar = 3,
+    Strip = 4,
+}
+pub const SKIN_COUNT: usize = 5;
+pub const SKINS: [Skin; SKIN_COUNT] = [Skin::Classic, Skin::Stealth, Skin::Harness, Skin::Radar, Skin::Strip];
+
+impl Skin {
+    /// Schlüssel in der INI-Datei.
+    pub fn key(self) -> &'static str {
+        ["classic", "stealth", "harness", "radar", "strip"][self as usize]
+    }
+    pub fn from_key(k: &str) -> Option<Self> {
+        SKINS.into_iter().find(|s| s.key() == k)
+    }
+    /// Name im Menü (aktuelle Sprache).
+    pub fn title(self) -> &'static str {
+        t().skin_names[self as usize]
+    }
+}
+
 pub const BASE_W: f32 = 440.0;
 pub const BASE_H: f32 = 196.0;
 /// Statuszeile (Klick = Fehler zurücksetzen), in Basiskoordinaten.
@@ -31,9 +61,32 @@ const MIN_POWER_X1: f32 = 70.0;
 const MIN_CHIP_X0: f32 = 75.0;
 const MIN_X1: f32 = 206.0;
 
-/// Basisgröße des Layouts (Breite, Höhe) je nach Ansicht.
-pub fn base_size(minimal: bool) -> (f32, f32) {
-    (if minimal { MIN_W } else { BASE_W }, BASE_H)
+/// Basisgröße des Layouts (Breite, Höhe) je nach Skin und Ansicht.
+pub fn base_size(skin: Skin, minimal: bool) -> (f32, f32) {
+    match (skin, minimal) {
+        (Skin::Classic | Skin::Stealth, true) => (MIN_W, BASE_H),
+        (Skin::Harness, true) => (skins::HARNESS_MIN_W, BASE_H),
+        (Skin::Radar, true) => (BASE_H, BASE_H),
+        (Skin::Strip, false) => (BASE_W, skins::STRIP_H),
+        (Skin::Strip, true) => (skins::STRIP_MIN_W, skins::STRIP_H),
+        (_, false) => (BASE_W, BASE_H),
+    }
+}
+
+/// Umriss des Fensters in Basiskoordinaten für Skins mit abgeschrägten
+/// Ecken; leer = rechteckiges Fenster.
+pub fn window_shape(skin: Skin, minimal: bool) -> Vec<(f32, f32)> {
+    skins::outline(skin, minimal, 0.0)
+}
+
+/// Löst ein Klick an dieser Stelle (Basiskoordinaten) das Zurücksetzen der
+/// gehaltenen Alarme aus? Statusfelder und Verbindungsanzeige.
+pub fn clears_at(x: f32, y: f32, v: &View) -> bool {
+    if v.skin == Skin::Classic {
+        status_hit(x, y, v.minimal) || !v.minimal && link_hit(x, y, v.config, v.monitor)
+    } else {
+        skins::clears_at(x, y, v)
+    }
 }
 
 /// Klickfläche der Statuszeile (Klick = gehaltene Alarme zurücksetzen).
@@ -62,12 +115,12 @@ fn argb(c: u32, a: f32) -> u32 {
     ((a.clamp(0.0, 1.0) * 255.0) as u32) << 24 | (c & 0xFFFFFF)
 }
 
-/// RGB → COLORREF (BGR); Alpha wird mit dem Panel-Hintergrund vorgemischt,
+/// RGB → COLORREF (BGR); Alpha wird mit dem Hintergrund `bg` vorgemischt,
 /// weil GDI-Text keine Transparenz kennt.
-fn colorref(c: u32, a: f32) -> COLORREF {
+fn colorref(c: u32, a: f32, bg: u32) -> COLORREF {
     let mix = |sh: u32| {
         let f = ((c >> sh) & 0xFF) as f32;
-        let b = ((PANEL >> sh) & 0xFF) as f32;
+        let b = ((bg >> sh) & 0xFF) as f32;
         (f * a + b * (1.0 - a)).round() as u32
     };
     COLORREF(mix(16) | mix(8) << 8 | mix(0) << 16)
@@ -243,17 +296,23 @@ pub struct Chrome {
 
 const WIN_BUTTONS: [WinButton; 3] = [WinButton::View, WinButton::Minimize, WinButton::Close];
 
-fn button_rect(b: WinButton, minimal: bool) -> R {
-    // In der Minimalansicht oben rechts im Balken-Panel
-    let x = if minimal { 147.0 } else { 375.0 } + b as u32 as f32 * 19.0;
-    rect(x, 10.0, x + 16.0, 22.0)
+fn button_rect(b: WinButton, skin: Skin, minimal: bool) -> R {
+    // Oben rechts: in der Minimalansicht im Balken-Panel, in der Leiste
+    // (`Strip`) dicht am oberen Rand.
+    let (w, _) = base_size(skin, minimal);
+    let (x0, y0) = match skin {
+        Skin::Strip => (w - 72.0, 4.0),
+        _ => (w - 65.0, 10.0),
+    };
+    let x = x0 + b as u32 as f32 * 19.0;
+    rect(x, y0, x + 16.0, y0 + 12.0)
 }
 
 /// Fensterknopf an einem Punkt in Basiskoordinaten (mit etwas Rand, damit
 /// zwischen den Knöpfen keine tote Stelle bleibt).
-pub fn button_at(x: f32, y: f32, minimal: bool) -> Option<WinButton> {
+pub fn button_at(x: f32, y: f32, skin: Skin, minimal: bool) -> Option<WinButton> {
     WIN_BUTTONS.into_iter().find(|b| {
-        let r = button_rect(*b, minimal);
+        let r = button_rect(*b, skin, minimal);
         (r.left - 1.5..r.right + 1.5).contains(&x) && (r.top - 2.0..r.bottom + 2.0).contains(&y)
     })
 }
@@ -335,20 +394,30 @@ fn fault_state(v: &View, f: Fault) -> &'static str {
     }
 }
 
+/// Tooltip der Steckerleistung in der Minimalansicht.
+fn min_power_hint(v: &View) -> Hint {
+    let pk = v.monitor.power_peak;
+    let both = match v.reading {
+        Reading::Data(s) => summary(s).is_some_and(|s| s.both),
+        _ => false,
+    };
+    Hint { id: 351, text: i18n::tip_conn_w(both, &opt(Some(pk).filter(|p| *p > 0.0), 0, "W")) }
+}
+
 /// Tooltips der Statuszeile in der Minimalansicht.
 fn min_status_hint(x: f32, v: &View) -> Option<Hint> {
     if (STATUS_X0..=MIN_POWER_X1).contains(&x) {
-        let pk = v.monitor.power_peak;
-        let both = match v.reading {
-            Reading::Data(s) => summary(s).is_some_and(|s| s.both),
-            _ => false,
-        };
-        return Some(Hint { id: 351, text: i18n::tip_conn_w(both, &opt(Some(pk).filter(|p| *p > 0.0), 0, "W")) });
+        return Some(min_power_hint(v));
     }
     if !(MIN_CHIP_X0..=MIN_X1).contains(&x) {
         return None;
     }
-    // Je Fehlerart Kurzname und Zustand, darunter ggf. das Gedächtnis
+    Some(min_chips_hint(v))
+}
+
+/// Tooltip des Sammelstatus: je Fehlerart Kurzname und Zustand, darunter
+/// ggf. das Gedächtnis.
+fn min_chips_hint(v: &View) -> Hint {
     let mut text = String::new();
     for f in min_faults(v) {
         if !text.is_empty() {
@@ -359,7 +428,7 @@ fn min_status_hint(x: f32, v: &View) -> Option<Hint> {
             text += &format!("\n   {m}");
         }
     }
-    Some(Hint { id: 350, text })
+    Hint { id: 350, text }
 }
 
 /// Zeile mit dem Alarm-Gedächtnis (Uhrzeit, schlimmster Wert, Dauer),
@@ -393,10 +462,104 @@ pub struct Hint {
     pub text: String,
 }
 
+/// Tooltip eines Statusfelds: Beschreibung, Zustand, ggf. Gedächtnis.
+fn chip_hint(v: &View, fault: Fault) -> Hint {
+    let what = fault_what(&v.config.limits, fault, v.source_name);
+    let state = fault_state(v, fault);
+    let text = match memo_text(v, fault) {
+        Some(m) => format!("{what}\n{state}\n{m}"),
+        None => format!("{what}\n{state}"),
+    };
+    Hint { id: 300 + fault as u32, text }
+}
+
+/// Tooltip der Verbindungsanzeige.
+fn link_hint(v: &View) -> Hint {
+    let st = v.monitor.fault(Fault::NoData);
+    let text = if !v.config.alarm(Fault::NoData).enabled {
+        format!("{}\n{}", i18n::link_about(v.source_name), t().st_disabled)
+    } else if st.active {
+        format!("{}\n{}", i18n::fault_nodata(v.source_name), t().st_active)
+    } else if st.latched {
+        format!("{}\n{}", i18n::link_ok(v.source_name), t().link_latched)
+    } else {
+        i18n::link_ok(v.source_name)
+    };
+    let text = match memo_text(v, Fault::NoData) {
+        Some(m) => format!("{text}\n{m}"),
+        None => text,
+    };
+    Hint { id: 300 + Fault::NoData as u32, text }
+}
+
+/// Tooltip der Verlaufskurve (auch ohne aktuelle Daten, der Verlauf bleibt).
+fn chart_hint(v: &View) -> Hint {
+    let h = &v.monitor.history;
+    let now = opt(h.latest(), 0, "W");
+    let peak = h.peak().map(|(i, w)| (opt(Some(w), 0, "W"), (HISTORY_LEN - 1 - i) as u64));
+    let scale = fixed(history_scale(h.peak().map_or(0.0, |p| p.1)), 0);
+    Hint { id: 240, text: i18n::tip_history(&now, peak.as_ref().map(|(w, s)| (w.as_str(), *s)), &scale) }
+}
+
+fn limit_hint(lim: &Limits) -> Hint {
+    Hint { id: 1, text: i18n::tip_pin_limit(&short(lim.pin_limit_a)) }
+}
+
+fn warn_hint(lim: &Limits) -> Hint {
+    Hint { id: 2, text: i18n::tip_pin_warn(&short(lim.pin_warn_a)) }
+}
+
+/// Tooltip der Mittelwert-Linie (`id` 3) bzw. ihrer Legende (`id` 4).
+fn mean_hint(stats: &[ConnectorStats; 2], c: usize, both: bool, id: u32) -> Hint {
+    Hint { id, text: i18n::tip_mean(both.then_some(c + 1), &fixed(stats[c].sum_a / PINS as f32, 2)) }
+}
+
+/// Tooltip eines Pins: aktueller Wert und Peak.
+fn pin_hint(v: &View, stats: &[ConnectorStats; 2], c: usize, p: usize) -> Hint {
+    let now = if stats[c].have[p] { format!("{} A", fixed(stats[c].pins[p], 2)) } else { t().no_data.into() };
+    let text = i18n::tip_pin(c + 1, p + 1, &now, &fixed(v.monitor.peaks[c][p], 2));
+    Hint { id: 100 + (c * PINS + p) as u32, text }
+}
+
+/// Tooltip einer Kennzahl; `both`: zwei Stecker angezeigt.
+fn metric_hint(v: &View, m: Metric, both: bool) -> Option<Hint> {
+    let lim = &v.config.limits;
+    let text = match m {
+        Metric::ConnW => {
+            let pk = v.monitor.power_peak;
+            i18n::tip_conn_w(both, &opt(Some(pk).filter(|p| *p > 0.0), 0, "W"))
+        }
+        Metric::Load => i18n::tip_load(&short(lim.connector_rated_w)),
+        Metric::SumA => i18n::tip_sum(both),
+        Metric::MaxPin => i18n::tip_max(both, &short(lim.pin_warn_a), &short(lim.pin_limit_a)),
+        Metric::Imbalance => match lim.imbalance_mode {
+            ImbalanceMode::Amps => i18n::tip_imbalance_amps(both, &short(lim.imbalance_a * 0.5), &short(lim.imbalance_a)),
+            ImbalanceMode::Percent => {
+                i18n::tip_imbalance_pct(both, &short(lim.imbalance_pct * 0.5), &short(lim.imbalance_pct), &short(lim.imbalance_min_load_a))
+            }
+        },
+        Metric::GpuW => i18n::tip_gpu(v.source_name),
+        Metric::PsuW => t().tip_psu_w.to_string(),
+        Metric::Eff => t().tip_eff.to_string(),
+        Metric::Temp => t().tip_temp.to_string(),
+        Metric::Fan => t().tip_fan.to_string(),
+        // keine Zellen im Kennzahlen-Panel
+        Metric::Rails | Metric::History | Metric::MeanLine | Metric::WarnLine => return None,
+    };
+    Some(Hint { id: 200 + m as u32, text })
+}
+
+/// Tooltip einer Spannungsschiene (0 = 12 V, 1 = 5 V, 2 = 3,3 V).
+fn rail_hint(i: usize) -> Hint {
+    Hint { id: 220 + i as u32, text: i18n::tip_rail(&short(RAIL_VOLTS[i])) }
+}
+
 /// Liefert den Tooltip für einen Punkt in Basiskoordinaten.
 pub fn hint_at(x: f32, y: f32, v: &View) -> Option<Hint> {
+    if v.skin != Skin::Classic {
+        return skins::hint_at(x, y, v);
+    }
     let lim = &v.config.limits;
-    let hint = |id: u32, text: String| Some(Hint { id, text });
 
     // Statuszeile
     if (STATUS_Y0..=STATUS_Y1).contains(&y) {
@@ -407,32 +570,12 @@ pub fn hint_at(x: f32, y: f32, v: &View) -> Option<Hint> {
         if fault == Fault::NoData {
             return None;
         }
-        let what = fault_what(lim, fault, v.source_name);
-        let state = fault_state(v, fault);
-        let text = match memo_text(v, fault) {
-            Some(m) => format!("{what}\n{state}\n{m}"),
-            None => format!("{what}\n{state}"),
-        };
-        return hint(300 + fault as u32, text);
+        return Some(chip_hint(v, fault));
     }
 
     // Verbindungspunkt (nicht in der Minimalansicht)
     if !v.minimal && link_hit(x, y, v.config, v.monitor) {
-        let st = v.monitor.fault(Fault::NoData);
-        let text = if !v.config.alarm(Fault::NoData).enabled {
-            format!("{}\n{}", i18n::link_about(v.source_name), t().st_disabled)
-        } else if st.active {
-            format!("{}\n{}", i18n::fault_nodata(v.source_name), t().st_active)
-        } else if st.latched {
-            format!("{}\n{}", i18n::link_ok(v.source_name), t().link_latched)
-        } else {
-            i18n::link_ok(v.source_name)
-        };
-        let text = match memo_text(v, Fault::NoData) {
-            Some(m) => format!("{text}\n{m}"),
-            None => text,
-        };
-        return hint(300 + Fault::NoData as u32, text);
+        return Some(link_hint(v));
     }
 
     // Minimalansicht: rechts vom Balken-Panel gibt es nichts
@@ -442,11 +585,7 @@ pub fn hint_at(x: f32, y: f32, v: &View) -> Option<Hint> {
     // Verlaufskurve (auch ohne aktuelle Daten, der Verlauf bleibt)
     let layout = metric_layout(v.config);
     if layout.chart.is_some_and(|r| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)) {
-        let h = &v.monitor.history;
-        let now = opt(h.latest(), 0, "W");
-        let peak = h.peak().map(|(i, w)| (opt(Some(w), 0, "W"), (HISTORY_LEN - 1 - i) as u64));
-        let scale = fixed(history_scale(h.peak().map_or(0.0, |p| p.1)), 0);
-        return hint(240, i18n::tip_history(&now, peak.as_ref().map(|(w, s)| (w.as_str(), *s)), &scale));
+        return Some(chart_hint(v));
     }
 
     let Reading::Data(snap) = v.reading else { return None };
@@ -460,17 +599,16 @@ pub fn hint_at(x: f32, y: f32, v: &View) -> Option<Hint> {
         let in_bars = (BAR_TOP..=BAR_BOTTOM).contains(&y);
         let in_title = (9.0..=25.0).contains(&y);
         let mean_shown = v.config.shows(Metric::MeanLine);
-        let mean_tip = |c: usize| i18n::tip_mean(both.then_some(c + 1), &fixed(stats[c].sum_a / PINS as f32, 2));
         // Legende „Ø …“ in der Titelzeile (nur Ein-Stecker-Ansicht)
         if !both && mean_shown && in_title && stats[vis[0]].active() && v.mean_legend.is_some_and(|(l, r)| (l..=r).contains(&x)) {
-            return hint(4, mean_tip(vis[0]));
+            return Some(mean_hint(&stats, vis[0], both, 4));
         }
         let on_label = !both && x >= 158.0 && in_title;
         if on_label || (in_bars && (y - amp_y(lim, lim.pin_limit_a)).abs() <= 2.5) {
-            return hint(1, i18n::tip_pin_limit(&short(lim.pin_limit_a)));
+            return Some(limit_hint(lim));
         }
         if v.config.shows(Metric::WarnLine) && in_bars && (y - amp_y(lim, lim.pin_warn_a)).abs() <= 2.5 {
-            return hint(2, i18n::tip_pin_warn(&short(lim.pin_warn_a)));
+            return Some(warn_hint(lim));
         }
         // Mittelwert-Linie der Steckergruppe unter der Maus (hinter den Grenzlinien)
         if mean_shown && in_bars && (BAR_X0..BAR_X1).contains(&x) {
@@ -478,7 +616,7 @@ pub fn hint_at(x: f32, y: f32, v: &View) -> Option<Hint> {
             let g = (((x - BAR_X0) / (group_w + gap)) as usize).min(nvis - 1);
             let c = vis[g];
             if stats[c].active() && x - BAR_X0 - g as f32 * (group_w + gap) < group_w && (y - mean_y(lim, &stats[c])).abs() <= 2.5 {
-                return hint(3, mean_tip(c));
+                return Some(mean_hint(&stats, c, both, 3));
             }
         }
         if (26.0..=157.0).contains(&y) && (BAR_X0..BAR_X1).contains(&x) {
@@ -487,10 +625,7 @@ pub fn hint_at(x: f32, y: f32, v: &View) -> Option<Hint> {
             let lx = x - BAR_X0 - g as f32 * (group_w + gap);
             if lx < group_w {
                 let p = ((lx / group_w * PINS as f32) as usize).min(PINS - 1);
-                let c = vis[g];
-                let now = if stats[c].have[p] { format!("{} A", fixed(stats[c].pins[p], 2)) } else { t().no_data.into() };
-                let text = i18n::tip_pin(c + 1, p + 1, &now, &fixed(v.monitor.peaks[c][p], 2));
-                return hint(100 + (c * PINS + p) as u32, text);
+                return Some(pin_hint(v, &stats, vis[g], p));
             }
         }
         return None;
@@ -499,38 +634,12 @@ pub fn hint_at(x: f32, y: f32, v: &View) -> Option<Hint> {
     // Kennzahlen
     let cell = layout.cells.into_iter().find(|(_, r)| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y));
     if let Some((m, _)) = cell {
-        let text = match m {
-            Metric::ConnW => {
-                let pk = v.monitor.power_peak;
-                i18n::tip_conn_w(both, &opt(Some(pk).filter(|p| *p > 0.0), 0, "W"))
-            }
-            Metric::Load => i18n::tip_load(&short(lim.connector_rated_w)),
-            Metric::SumA => i18n::tip_sum(both),
-            Metric::MaxPin => i18n::tip_max(both, &short(lim.pin_warn_a), &short(lim.pin_limit_a)),
-            Metric::Imbalance => match lim.imbalance_mode {
-                ImbalanceMode::Amps => i18n::tip_imbalance_amps(both, &short(lim.imbalance_a * 0.5), &short(lim.imbalance_a)),
-                ImbalanceMode::Percent => i18n::tip_imbalance_pct(
-                    both,
-                    &short(lim.imbalance_pct * 0.5),
-                    &short(lim.imbalance_pct),
-                    &short(lim.imbalance_min_load_a),
-                ),
-            },
-            Metric::GpuW => i18n::tip_gpu(v.source_name),
-            Metric::PsuW => t().tip_psu_w.to_string(),
-            Metric::Eff => t().tip_eff.to_string(),
-            Metric::Temp => t().tip_temp.to_string(),
-            Metric::Fan => t().tip_fan.to_string(),
-            // keine Zellen im Kennzahlen-Panel
-            Metric::Rails | Metric::History | Metric::MeanLine | Metric::WarnLine => return None,
-        };
-        return hint(200 + m as u32, text);
+        return metric_hint(v, m, both);
     }
 
     // Rails
     if v.config.shows(Metric::Rails) && (218.0..431.0).contains(&x) && (132.0..=157.0).contains(&y) {
-        let i = (((x - 218.0) / 71.0) as usize).min(2);
-        return hint(220 + i as u32, i18n::tip_rail(&short(RAIL_VOLTS[i])));
+        return Some(rail_hint((((x - 218.0) / 71.0) as usize).min(2)));
     }
     None
 }
@@ -569,6 +678,100 @@ fn opt(v: Option<f32>, decimals: usize, unit: &str) -> String {
         Some(v) => format!("{} {}", fixed(v, decimals), unit),
         None => "–".into(),
     }
+}
+
+/// Zweizeiliger Hinweis, wenn keine Messwerte vorliegen.
+fn nodata_text(v: &View) -> Option<(String, &'static str)> {
+    match v.reading {
+        Reading::Data(_) => None,
+        Reading::Offline => Some((i18n::not_running(v.source_name), t().waiting)),
+        Reading::Stalled => Some((i18n::not_responding(v.source_name), t().frozen)),
+        Reading::NoPsu => Some((t().no_psu.to_string(), t().enable_plugin)),
+        Reading::NoValues => Some((t().no_values.to_string(), t().check_psu)),
+    }
+}
+
+/// Summen über die angezeigten Stecker.
+#[derive(Clone, Copy)]
+struct Sel {
+    watts: f32,
+    sum_a: f32,
+    /// Höchster Pin-Strom, sein Stecker und sein Pin
+    max_a: f32,
+    max_conn: usize,
+    max_pin: usize,
+    /// Schieflast in der gewählten Messart und ihre Stufe
+    imb: Option<f32>,
+    imb_lvl: u8,
+}
+
+/// Summen über die angezeigten Stecker `vis`; `None`, wenn keiner einen
+/// Pinwert liefert.
+fn selection(lim: &Limits, stats: Option<&[ConnectorStats; 2]>, vis: &[usize]) -> Option<Sel> {
+    let s = stats?;
+    if !vis.iter().any(|&c| s[c].present) {
+        return None;
+    }
+    let mut out = Sel { watts: 0.0, sum_a: 0.0, max_a: 0.0, max_conn: 0, max_pin: 0, imb: None, imb_lvl: 0 };
+    for &c in vis {
+        out.watts += s[c].watts;
+        out.sum_a += s[c].sum_a;
+        if s[c].max_a >= out.max_a {
+            out.max_a = s[c].max_a;
+            out.max_conn = c;
+            out.max_pin = s[c].max_pin;
+        }
+        // Schieflast nur von Steckern mit allen sechs Pin-Werten
+        if s[c].complete {
+            let v = lim.imbalance_value(&s[c]);
+            out.imb = Some(out.imb.map_or(v, |i| i.max(v)));
+        }
+        out.imb_lvl = out.imb_lvl.max(lim.imbalance_level(&s[c]));
+    }
+    Some(out)
+}
+
+/// Beschriftung, Wert und Stufe (0 unauffällig, 1 gelb, 2 rot) einer
+/// Kennzahl; `None` für Anzeigen ohne Zelle. `nvis`: Anzahl angezeigter Stecker.
+fn metric_text(m: Metric, cfg: &Config, snap: Option<&PsuSnapshot>, sel: Option<Sel>, nvis: usize) -> Option<(&'static str, String, u8)> {
+    let lim = &cfg.limits;
+    let g = |i: usize| snap.and_then(|s| s.get(i));
+    let tx = t();
+    Some(match m {
+        Metric::ConnW => (tx.lbl_power, opt(sel.map(|s| s.watts), 0, "W"), 0),
+        Metric::Load => {
+            let load = sel.map(|s| s.watts / (lim.connector_rated_w * nvis as f32) * 100.0);
+            let lvl = match load {
+                Some(l) if l >= 100.0 => 2,
+                Some(l) if l >= 85.0 => 1,
+                _ => 0,
+            };
+            (tx.lbl_load, opt(load, 0, "%"), lvl)
+        }
+        Metric::SumA => (tx.lbl_sum, opt(sel.map(|s| s.sum_a), 1, "A"), 0),
+        Metric::MaxPin => match sel {
+            Some(s) => {
+                let pin = if nvis == 2 { format!("{}.{}", s.max_conn + 1, s.max_pin + 1) } else { format!("P{}", s.max_pin + 1) };
+                (tx.lbl_max, format!("{} A {}", fixed(s.max_a, 1), pin), lim.pin_level(s.max_a))
+            }
+            None => (tx.lbl_max, "–".into(), 0),
+        },
+        // Schieflast in der gewählten Messart; Stufe wie die
+        // Alarmbewertung (bei Prozent erst ab Mindestlast).
+        Metric::Imbalance => {
+            let lvl = sel.map_or(0, |s| s.imb_lvl);
+            match lim.imbalance_mode {
+                ImbalanceMode::Amps => (tx.lbl_delta, opt(sel.and_then(|s| s.imb), 2, "A"), lvl),
+                ImbalanceMode::Percent => (tx.lbl_dev, opt(sel.and_then(|s| s.imb), 0, "%"), lvl),
+            }
+        }
+        Metric::GpuW => (tx.lbl_gpu, opt(g(idx::GPU_W), 0, "W"), 0),
+        Metric::PsuW => (tx.lbl_power, opt(g(idx::PSU_W), 0, "W"), 0),
+        Metric::Eff => (tx.lbl_eff, opt(g(idx::EFF), 1, "%"), 0),
+        Metric::Temp => (tx.lbl_temp, opt(g(idx::TEMP), 0, "°C"), 0),
+        Metric::Fan => (tx.lbl_fan, opt(g(idx::FAN), 0, "rpm"), 0),
+        Metric::Rails | Metric::History | Metric::MeanLine | Metric::WarnLine => return None,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -612,6 +815,10 @@ pub struct Renderer {
     pub chrome: Chrome,
     /// Minimalansicht (schmaleres Basisraster); setzt `main.rs`.
     pub minimal: bool,
+    /// Gewählter Skin; setzt `main.rs`.
+    pub skin: Skin,
+    /// Die Schriften in `fonts` gehören zu den Skins (`skins::FONTS`).
+    fonts_skinned: bool,
 }
 
 /// Was gezeichnet werden soll.
@@ -627,6 +834,8 @@ pub struct View<'a> {
     pub mean_legend: Option<(f32, f32)>,
     /// Minimalansicht (`Renderer::minimal`)
     pub minimal: bool,
+    /// Skin (`Renderer::skin`)
+    pub skin: Skin,
 }
 
 impl Renderer {
@@ -651,6 +860,8 @@ impl Renderer {
             mean_legend: None,
             chrome: Chrome::default(),
             minimal: false,
+            skin: Skin::Classic,
+            fonts_skinned: false,
         })
     }
 
@@ -684,7 +895,7 @@ impl Renderer {
     pub fn update_layout(&mut self, w: u32, h: u32) {
         let k = self.dpi / 96.0;
         let (wd, hd) = (w as f32 / k, h as f32 / k);
-        let (bw, bh) = base_size(self.minimal);
+        let (bw, bh) = base_size(self.skin, self.minimal);
         self.scale = (wd / bw).min(hd / bh).max(0.1);
         self.offset = ((wd - bw * self.scale) / 2.0, (hd - bh * self.scale) / 2.0);
     }
@@ -709,19 +920,30 @@ impl Renderer {
         self.buf_size = (w, h);
     }
 
-    unsafe fn ensure_fonts(&mut self, px: f32) {
-        if (self.font_px - px).abs() < 1e-3 && !self.fonts.is_empty() {
+    /// Schriften für die Pixelskalierung `px`; die Skins haben ihren eigenen
+    /// Satz (Bahnschrift, mit Windows ausgeliefert). Es existiert immer nur
+    /// der Satz des aktiven Skins.
+    unsafe fn ensure_fonts(&mut self, px: f32, skinned: bool) {
+        if (self.font_px - px).abs() < 1e-3 && !self.fonts.is_empty() && self.fonts_skinned == skinned {
             return;
         }
         for f in self.fonts.drain(..) {
             let _ = DeleteObject(f);
         }
-        for (size, weight) in FONT_SPECS {
-            let h = -((size * px).round() as i32).max(1);
-            // DEFAULT_CHARSET = 1, CLEARTYPE_QUALITY = 5
-            self.fonts.push(CreateFontW(h, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, w!("Segoe UI")));
+        let height = |size: f32| -((size * px).round() as i32).max(1);
+        // DEFAULT_CHARSET = 1, CLEARTYPE_QUALITY = 5
+        if skinned {
+            for (size, weight, italic, narrow) in skins::FONTS {
+                let face = if narrow { w!("Bahnschrift Condensed") } else { w!("Bahnschrift") };
+                self.fonts.push(CreateFontW(height(size), 0, 0, 0, weight, italic as u32, 0, 0, 1, 0, 0, 5, 0, face));
+            }
+        } else {
+            for (size, weight) in FONT_SPECS {
+                self.fonts.push(CreateFontW(height(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, w!("Segoe UI")));
+            }
         }
         self.font_px = px;
+        self.fonts_skinned = skinned;
     }
 
     /// Zeichnet in den Backbuffer und kopiert ihn ins Fenster.
@@ -732,9 +954,11 @@ impl Renderer {
         self.update_layout(w, h);
         let k = self.dpi / 96.0;
         let px = self.scale * k;
+        let skinned = v.skin != Skin::Classic;
+        let (panel, accent) = if skinned { (skins::BG2, skins::ACCENT2) } else { (PANEL, ACCENT) };
         unsafe {
             self.ensure_buffer(wnd_dc, w as i32, h as i32);
-            self.ensure_fonts(px);
+            self.ensure_fonts(px, skinned);
             let dc = self.mem_dc;
             let mut g: *mut GpGraphics = std::ptr::null_mut();
             if GdipCreateFromHDC(dc, &mut g).0 != 0 {
@@ -742,7 +966,7 @@ impl Renderer {
             }
             let mut brush: *mut GpSolidFill = std::ptr::null_mut();
             let mut path: *mut GpPath = std::ptr::null_mut();
-            GdipCreateSolidFill(argb(BG, 1.0), &mut brush);
+            GdipCreateSolidFill(argb(if skinned { skins::BG2 } else { BG }, 1.0), &mut brush);
             GdipCreatePath(FillModeAlternate, &mut path);
             GdipFillRectangle(g, brush as *mut GpBrush, 0.0, 0.0, w as f32, h as f32);
             GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
@@ -752,11 +976,17 @@ impl Renderer {
 
             // Stift für die Verlaufskurve (Breite in Basiseinheiten)
             let mut pen: *mut GpPen = std::ptr::null_mut();
-            GdipCreatePen1(argb(ACCENT, 1.0), 1.1, UnitWorld, &mut pen);
+            GdipCreatePen1(argb(accent, 1.0), 1.1, UnitWorld, &mut pen);
 
-            let p = Painter { g, dc, brush, path, pen, px, ox: self.offset.0 * k, oy: self.offset.1 * k, fonts: &self.fonts, pending: Default::default() };
-            self.mean_legend = p.draw(v);
-            p.draw_buttons(self.chrome, self.minimal);
+            let tiny = if skinned { skins::SF::Narrow as usize } else { F::Tiny as usize };
+            let p = Painter { g, dc, brush, path, pen, px, ox: self.offset.0 * k, oy: self.offset.1 * k, fonts: &self.fonts, panel, accent, tiny, pending: Default::default() };
+            self.mean_legend = if skinned {
+                skins::draw(&p, v);
+                None
+            } else {
+                p.draw(v)
+            };
+            p.draw_buttons(self.chrome, v.skin, self.minimal);
             GdipFlush(g, FlushIntentionSync);
 
             GdipDeletePen(pen);
@@ -786,6 +1016,13 @@ struct Painter<'a> {
     ox: f32,
     oy: f32,
     fonts: &'a [HFONT],
+    /// Hintergrund hinter Text und Beschriftungen (Vormischen von Alpha,
+    /// Unterlage von Legenden und Fensterknöpfen)
+    panel: u32,
+    /// Farbe von Verlaufskurve und Mittelwert-Linie
+    accent: u32,
+    /// Index der kleinsten Schrift (Beschriftung der Verlaufskurve)
+    tiny: usize,
     /// Seit dem letzten Flush wurde mit GDI+ gezeichnet.
     pending: std::cell::Cell<bool>,
 }
@@ -819,6 +1056,11 @@ impl Painter<'_> {
     }
 
     fn text(&self, s: &str, f: F, r: R, al: Align, c: u32, a: f32) {
+        self.text_i(s, f as usize, r, al, colorref(c, a, self.panel));
+    }
+
+    /// Text in der Schrift mit Index `font` (je Skin eigener Satz).
+    fn text_i(&self, s: &str, font: usize, r: R, al: Align, color: COLORREF) {
         let mut s: Vec<u16> = s.encode_utf16().collect();
         let mut rc = RECT {
             left: (self.ox + r.left * self.px).round() as i32,
@@ -840,18 +1082,22 @@ impl Painter<'_> {
             if self.pending.replace(false) {
                 GdipFlush(self.g, FlushIntentionSync);
             }
-            SelectObject(self.dc, self.fonts[f as usize]);
-            SetTextColor(self.dc, colorref(c, a));
+            SelectObject(self.dc, self.fonts[font]);
+            SetTextColor(self.dc, color);
             DrawTextW(self.dc, &mut s, &mut rc, flags);
         }
     }
 
     /// Textbreite in Basiskoordinaten.
     fn text_width(&self, s: &str, f: F) -> f32 {
+        self.text_width_i(s, f as usize)
+    }
+
+    fn text_width_i(&self, s: &str, font: usize) -> f32 {
         let s: Vec<u16> = s.encode_utf16().collect();
         let mut sz = SIZE::default();
         unsafe {
-            SelectObject(self.dc, self.fonts[f as usize]);
+            SelectObject(self.dc, self.fonts[font]);
             let _ = GetTextExtentPoint32W(self.dc, &s, &mut sz);
         }
         sz.cx as f32 / self.px
@@ -882,14 +1128,7 @@ impl Painter<'_> {
         }
 
         // Hinweis bei fehlenden Daten über dem Balken-Panel
-        let hint = match v.reading {
-            Reading::Data(_) => None,
-            Reading::Offline => Some((i18n::not_running(v.source_name), t().waiting)),
-            Reading::Stalled => Some((i18n::not_responding(v.source_name), t().frozen)),
-            Reading::NoPsu => Some((t().no_psu.to_string(), t().enable_plugin)),
-            Reading::NoValues => Some((t().no_values.to_string(), t().check_psu)),
-        };
-        if let Some((l1, l2)) = hint {
+        if let Some((l1, l2)) = nodata_text(v) {
             self.fill_round(rect(14.0, 58.0, 198.0, 108.0), 5.0, BG, 0.88);
             self.text(&l1, F::Msg, rect(14.0, 62.0, 198.0, 82.0), Align::Center, AMBER, 1.0);
             self.text(l2, F::Label, rect(14.0, 84.0, 198.0, 102.0), Align::Center, DIM, 1.0);
@@ -1022,7 +1261,7 @@ impl Painter<'_> {
     fn dashes(&self, l: f32, r: f32, y: f32, half: f32) {
         let mut x = l;
         while x < r {
-            self.fill(rect(x, y - half, (x + 3.0).min(r), y + half), ACCENT, 1.0);
+            self.fill(rect(x, y - half, (x + 3.0).min(r), y + half), self.accent, 1.0);
             x += 5.0;
         }
     }
@@ -1037,37 +1276,8 @@ impl Painter<'_> {
     }
 
     fn draw_metrics(&self, cfg: &Config, history: &PowerHistory, snap: Option<&PsuSnapshot>, stats: Option<&[ConnectorStats; 2]>, vis: &[usize]) {
-        let lim = &cfg.limits;
         let g = |i: usize| snap.and_then(|s| s.get(i));
-        // Summen über die angezeigten Stecker
-        // (Leistung, Summenstrom, höchster Pin-Strom, sein Stecker, sein Pin,
-        // Schieflast, Schieflast-Stufe)
-        type Sel = (f32, f32, f32, usize, usize, Option<f32>, u8);
-        let sel: Option<Sel> = stats.map(|s| {
-            let mut w = 0.0;
-            let mut a = 0.0;
-            let (mut mx, mut mxc, mut mxp, mut imb, mut imb_lvl) = (0.0f32, 0, 0, None::<f32>, 0u8);
-            for &c in vis {
-                w += s[c].watts;
-                a += s[c].sum_a;
-                if s[c].max_a >= mx {
-                    mx = s[c].max_a;
-                    mxc = c;
-                    mxp = s[c].max_pin;
-                }
-                // Schieflast nur von Steckern mit allen sechs Pin-Werten
-                if s[c].complete {
-                    let v = lim.imbalance_value(&s[c]);
-                    imb = Some(imb.map_or(v, |i| i.max(v)));
-                }
-                imb_lvl = imb_lvl.max(lim.imbalance_level(&s[c]));
-            }
-            (w, a, mx, mxc, mxp, imb, imb_lvl)
-        });
-        let present = stats.map(|s| vis.iter().any(|&c| s[c].present)).unwrap_or(false);
-        let sel = sel.filter(|_| present);
-
-        let watts = sel.map(|s| s.0);
+        let sel = selection(&cfg.limits, stats, vis);
         let layout = metric_layout(cfg);
         for (name, r) in &layout.heads {
             let r = rect(r.left + 9.0, r.top + 1.0, r.right - 8.0, r.bottom);
@@ -1076,43 +1286,10 @@ impl Painter<'_> {
             let ly = (r.top + r.bottom) / 2.0 + 0.5;
             self.fill(rect(lx, ly - 0.35, r.right, ly + 0.35), FAINT, 0.6);
         }
-        let tx = t();
         for (m, r) in &layout.cells {
-            let (label, value, col) = match m {
-                Metric::ConnW => (tx.lbl_power, opt(watts, 0, "W"), ACCENT),
-                Metric::Load => {
-                    let load = watts.map(|w| w / (lim.connector_rated_w * vis.len() as f32) * 100.0);
-                    let col = match load {
-                        Some(l) if l >= 100.0 => RED,
-                        Some(l) if l >= 85.0 => YELLOW,
-                        _ => TEXT,
-                    };
-                    (tx.lbl_load, opt(load, 0, "%"), col)
-                }
-                Metric::SumA => (tx.lbl_sum, opt(sel.map(|s| s.1), 1, "A"), TEXT),
-                Metric::MaxPin => match sel {
-                    Some((_, _, mx, c, p, _, _)) => {
-                        let pin = if vis.len() == 2 { format!("{}.{}", c + 1, p + 1) } else { format!("P{}", p + 1) };
-                        (tx.lbl_max, format!("{} A {}", fixed(mx, 1), pin), value_color(lim.pin_level(mx)))
-                    }
-                    None => (tx.lbl_max, "–".into(), TEXT),
-                },
-                // Schieflast in der gewählten Messart; Farbe wie die
-                // Alarmbewertung (bei Prozent erst ab Mindestlast).
-                Metric::Imbalance => {
-                    let col = value_color(sel.map_or(0, |s| s.6));
-                    match lim.imbalance_mode {
-                        ImbalanceMode::Amps => (tx.lbl_delta, opt(sel.and_then(|s| s.5), 2, "A"), col),
-                        ImbalanceMode::Percent => (tx.lbl_dev, opt(sel.and_then(|s| s.5), 0, "%"), col),
-                    }
-                }
-                Metric::GpuW => (tx.lbl_gpu, opt(g(idx::GPU_W), 0, "W"), TEXT),
-                Metric::PsuW => (tx.lbl_power, opt(g(idx::PSU_W), 0, "W"), TEXT),
-                Metric::Eff => (tx.lbl_eff, opt(g(idx::EFF), 1, "%"), TEXT),
-                Metric::Temp => (tx.lbl_temp, opt(g(idx::TEMP), 0, "°C"), TEXT),
-                Metric::Fan => (tx.lbl_fan, opt(g(idx::FAN), 0, "rpm"), TEXT),
-                Metric::Rails | Metric::History | Metric::MeanLine | Metric::WarnLine => continue,
-            };
+            let Some((label, value, level)) = metric_text(*m, cfg, snap, sel, vis.len()) else { continue };
+            // Die Steckerleistung ist die Leitgröße und immer in ACCENT.
+            let col = if *m == Metric::ConnW { ACCENT } else { value_color(level) };
             self.cell(*r, label, &value, col);
         }
         if let Some(r) = layout.chart {
@@ -1145,7 +1322,7 @@ impl Painter<'_> {
         let scale = history_scale(peak.map_or(0.0, |p| p.1));
         self.fill(rect(r.left, r.top - 0.3, r.right, r.top + 0.3), FAINT, 0.5);
         self.fill(rect(r.left, r.bottom - 0.35, r.right, r.bottom + 0.35), FAINT, 0.9);
-        let label = |y: f32, s: &str| self.text(s, F::Tiny, rect(r.right + 2.0, y - 6.0, area.right - 8.0, y + 6.0), Align::Right, PIN_NO, 1.0);
+        let label = |y: f32, s: &str| self.text_i(s, self.tiny, rect(r.right + 2.0, y - 6.0, area.right - 8.0, y + 6.0), Align::Right, colorref(PIN_NO, 1.0, self.panel));
         label(r.top, &format!("{} W", fixed(scale, 0)));
         label(r.bottom, "0 W");
 
@@ -1171,14 +1348,14 @@ impl Painter<'_> {
 
         if let Some((i, w)) = peak {
             let p = pos(i, w);
-            self.fill_round(rect(p.X - 1.8, p.Y - 1.8, p.X + 1.8, p.Y + 1.8), 1.8, ACCENT, 1.0);
+            self.fill_round(rect(p.X - 1.8, p.Y - 1.8, p.X + 1.8, p.Y + 1.8), 1.8, self.accent, 1.0);
             // Beschriftung neben dem Punkt, zur Mitte hin, hinterlegt
             let txt = i18n::chart_peak(&fixed(w, 0));
-            let tw = self.text_width(&txt, F::Tiny);
+            let tw = self.text_width_i(&txt, self.tiny);
             let (l, rr) = if p.X > (r.left + r.right) / 2.0 { (p.X - 5.0 - tw, p.X - 5.0) } else { (p.X + 5.0, p.X + 5.0 + tw) };
             let cy = p.Y.clamp(r.top + 4.0, r.bottom - 6.0);
-            self.fill_round(rect(l - 2.0, cy - 5.0, rr + 2.0, cy + 5.0), 2.0, PANEL, 0.85);
-            self.text(&txt, F::Tiny, rect(l, cy - 6.0, rr + 1.0, cy + 5.0), Align::Left, TEXT, 0.9);
+            self.fill_round(rect(l - 2.0, cy - 5.0, rr + 2.0, cy + 5.0), 2.0, self.panel, 0.85);
+            self.text_i(&txt, self.tiny, rect(l, cy - 6.0, rr + 1.0, cy + 5.0), Align::Left, colorref(TEXT, 0.9, self.panel));
         }
     }
 
@@ -1188,13 +1365,13 @@ impl Painter<'_> {
             0 => {}
             1 => {
                 let p = pts[0];
-                self.fill_round(rect(p.X - 0.8, p.Y - 0.8, p.X + 0.8, p.Y + 0.8), 0.8, ACCENT, 1.0);
+                self.fill_round(rect(p.X - 0.8, p.Y - 0.8, p.X + 0.8, p.Y + 0.8), 0.8, self.accent, 1.0);
             }
             _ => unsafe {
                 pts[n] = PointF { X: pts[n - 1].X, Y: base };
                 pts[n + 1] = PointF { X: pts[0].X, Y: base };
                 self.pending.set(true);
-                GdipSetSolidFillColor(self.brush, argb(ACCENT, 0.13));
+                GdipSetSolidFillColor(self.brush, argb(self.accent, 0.13));
                 GdipFillPolygon(self.g, self.brush as *mut GpBrush, pts.as_ptr(), (n + 2) as i32, FillModeAlternate);
                 GdipDrawLines(self.g, self.pen, pts.as_ptr(), n as i32);
             },
@@ -1203,14 +1380,18 @@ impl Painter<'_> {
 
     /// Minimieren und Schließen oben rechts im Kennzahlen-Panel; über der
     /// Überschriftenlinie, die dafür freigestellt wird.
-    fn draw_buttons(&self, chrome: Chrome, minimal: bool) {
+    fn draw_buttons(&self, chrome: Chrome, skin: Skin, minimal: bool) {
         if !chrome.shown {
             return;
         }
-        let (l, r) = (button_rect(WinButton::View, minimal).left - 5.0, button_rect(WinButton::Close, minimal).right + 3.0);
-        self.fill(rect(l, 8.0, r, 24.0), PANEL, 1.0);
+        let (first, last) = (button_rect(WinButton::View, skin, minimal), button_rect(WinButton::Close, skin, minimal));
+        self.fill(rect(first.left - 5.0, first.top - 2.0, last.right + 3.0, last.bottom + 2.0), self.panel, 1.0);
+        // Die Skins verstellen den Stift (Farbe und Breite).
+        unsafe {
+            GdipSetPenWidth(self.pen, 1.1);
+        }
         for b in WIN_BUTTONS {
-            let r = button_rect(b, minimal);
+            let r = button_rect(b, skin, minimal);
             let hot = chrome.hot == Some(b);
             let bg = match (hot, b) {
                 (false, _) => TRACK,
@@ -1342,7 +1523,7 @@ mod tests {
         let (cfg, mut mon) = (Config::default(), Monitor::default());
         let reading = Reading::Data(snapshot());
         mon.update(Some(&snapshot()), &cfg);
-        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
 
         // Pin 3 von Stecker 1: Wert und Peak, gleiche id im ganzen Balken
         let h = hint_at(88.0, 100.0, &v).unwrap();
@@ -1380,7 +1561,7 @@ mod tests {
         assert!(l.cells.iter().all(|(_, r)| r.bottom <= ch.top - 11.9));
         // nichts eingeblendet: kein Tooltip, keine Schienen
         let none = Config { show: [false; METRIC_COUNT], ..cfg };
-        let vn = View { reading: &reading, monitor: &mon, config: &none, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let vn = View { reading: &reading, monitor: &mon, config: &none, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         assert!(hint_at(250.0, 58.0, &vn).is_none() && hint_at(250.0, 150.0, &vn).is_none());
         // Statuszeile: ALARM S2 ist ausgeblendet, die Verbindung hat ihren
         // eigenen Punkt, bleiben drei Felder
@@ -1404,38 +1585,38 @@ mod tests {
 
         // ohne Daten nur die Statuszeile
         let off = Reading::Offline;
-        let v = View { reading: &off, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v = View { reading: &off, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         assert!(hint_at(88.0, 100.0, &v).is_none());
         assert!(hint_at(420.0, 178.0, &v).is_some());
         // Ausfall: Punkt samt Text ist aktiv, danach gehalten bis zum Zurücksetzen
         mon.update(None, &cfg);
-        let v = View { reading: &off, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v = View { reading: &off, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         assert!(hint_at(400.0, 77.0, &v).unwrap().text.contains("Jetzt aktiv."));
         mon.update(Some(&snapshot()), &cfg);
-        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         assert!(hint_at(422.0, 77.0, &v).unwrap().text.contains("Klick setzt zurück."));
         mon.clear_faults();
-        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         assert!(!hint_at(422.0, 77.0, &v).unwrap().text.contains('\n'));
     }
 
     #[test]
     fn window_buttons() {
-        assert_eq!(button_at(402.0, 16.0, false), Some(WinButton::Minimize));
-        assert_eq!(button_at(421.0, 16.0, false), Some(WinButton::Close));
-        assert_eq!(button_at(411.5, 16.0, false), Some(WinButton::Close)); // Lücke gehört zu einem Knopf
-        assert_eq!(button_at(383.0, 16.0, false), Some(WinButton::View));
-        assert_eq!(button_at(370.0, 16.0, false), None);
-        assert_eq!(button_at(402.0, 30.0, false), None);
+        assert_eq!(button_at(402.0, 16.0, Skin::Classic, false), Some(WinButton::Minimize));
+        assert_eq!(button_at(421.0, 16.0, Skin::Classic, false), Some(WinButton::Close));
+        assert_eq!(button_at(411.5, 16.0, Skin::Classic, false), Some(WinButton::Close)); // Lücke gehört zu einem Knopf
+        assert_eq!(button_at(383.0, 16.0, Skin::Classic, false), Some(WinButton::View));
+        assert_eq!(button_at(370.0, 16.0, Skin::Classic, false), None);
+        assert_eq!(button_at(402.0, 30.0, Skin::Classic, false), None);
         // im Panel und innerhalb der Größenränder des Fensters
-        let r = button_rect(WinButton::Close, false);
+        let r = button_rect(WinButton::Close, Skin::Classic, false);
         assert!(r.right < 434.0 - 3.0 && r.top > 6.0 + 3.0);
         // Minimalansicht: oben rechts im Balken-Panel
-        let r = button_rect(WinButton::Close, true);
+        let r = button_rect(WinButton::Close, Skin::Classic, true);
         assert!(r.right < 206.0 - 3.0 && r.top > 6.0 + 3.0);
-        assert_eq!(button_at(174.0, 16.0, true), Some(WinButton::Minimize));
-        assert_eq!(button_at(155.0, 16.0, true), Some(WinButton::View));
-        assert_eq!(button_at(402.0, 16.0, true), None);
+        assert_eq!(button_at(174.0, 16.0, Skin::Classic, true), Some(WinButton::Minimize));
+        assert_eq!(button_at(155.0, 16.0, Skin::Classic, true), Some(WinButton::View));
+        assert_eq!(button_at(402.0, 16.0, Skin::Classic, true), None);
         for l in [i18n::Lang::De, i18n::Lang::En] {
             i18n::set_lang(l);
             assert!(!t().btn_minimize.is_empty() && !t().btn_minimize_tray.is_empty() && !t().btn_close.is_empty());
@@ -1449,7 +1630,7 @@ mod tests {
         let mut mon = Monitor::default();
         let reading = Reading::Data(snapshot());
         mon.update(Some(&snapshot()), &cfg);
-        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: true };
+        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: true, skin: Skin::Classic };
         // Balken wie in der vollen Ansicht
         assert_eq!(hint_at(88.0, 100.0, &v).unwrap().id, 102);
         // Statuszeile: Leistung links, Sammelstatus rechts mit allen Fehlerarten
@@ -1467,15 +1648,15 @@ mod tests {
         hot.vals[idx::PIN0 + 2] = Some(9.6);
         mon.update(Some(&hot), &cfg);
         let reading = Reading::Data(hot);
-        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: true };
+        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: true, skin: Skin::Classic };
         assert_eq!(min_label(&min_state(&v).0), "ÜBERSTROM +1");
         // Ausfall der Verbindung erscheint ebenfalls im Sammelstatus
         mon.clear_faults();
         mon.update(None, &cfg);
         let off = Reading::Offline;
-        let v = View { reading: &off, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: true };
+        let v = View { reading: &off, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: true, skin: Skin::Classic };
         assert_eq!(min_label(&min_state(&v).0), "VERBINDUNG");
-        assert_eq!(base_size(true), (MIN_W, BASE_H));
+        assert_eq!(base_size(Skin::Classic, true), (MIN_W, BASE_H));
     }
 
     #[test]
@@ -1484,7 +1665,7 @@ mod tests {
         let (cfg, mut mon) = (Config::default(), Monitor::default());
         let reading = Reading::Data(snapshot());
         mon.update(Some(&snapshot()), &cfg);
-        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         let h = hint_at(88.0, 100.0, &v).unwrap();
         assert_eq!(h.id, 102);
         assert!(h.text.starts_with("Connector 1 · Pin 3") && h.text.contains("6.20 A"), "{}", h.text);
@@ -1493,7 +1674,7 @@ mod tests {
         assert!(hint_at(250.0, 34.0, &v).unwrap().text.ends_with("Peak since start: 450 W (double-click resets)"));
         let mut reset = mon.clone();
         reset.clear_peaks();
-        let vr = View { monitor: &reset, ..View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false } };
+        let vr = View { monitor: &reset, ..View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic } };
         assert!(hint_at(250.0, 34.0, &vr).unwrap().text.contains("Peak since start: –"));
         assert!(hint_at(250.0, 150.0, &v).unwrap().text.starts_with("12 V rail"));
         let ok = hint_at(60.0, 178.0, &v).unwrap().text;
@@ -1522,13 +1703,13 @@ mod tests {
         i18n::set_lang(i18n::Lang::De);
         {
             // Standard: Linie aus, an ihrer Stelle der Pin-Balken
-            let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+            let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
             assert_eq!(hint_at(88.0, y_mean, &v).unwrap().id, 102);
             assert_eq!(hint_at(88.0, y_warn, &v).unwrap().id, 2); // Warnlinie an
         }
         cfg.show[Metric::MeanLine as usize] = true;
         cfg.show[Metric::WarnLine as usize] = false;
-        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: Some((120.0, 157.0)), minimal: false };
+        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: Some((120.0, 157.0)), minimal: false, skin: Skin::Classic };
         let h = hint_at(88.0, y_mean + 2.0, &v).unwrap();
         assert_eq!(h.id, 3);
         assert!(h.text.starts_with("Mittelwert der sechs Pins: 6,25 A\n"), "{}", h.text);
@@ -1538,7 +1719,7 @@ mod tests {
         assert_eq!(hint_at(88.0, amp_y(&cfg.limits, 9.2), &v).unwrap().id, 1);
         // Legende in der Titelzeile
         assert_eq!(hint_at(140.0, 17.0, &v).unwrap().id, 4);
-        let vn = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let vn = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         assert!(hint_at(140.0, 17.0, &vn).is_none());
         i18n::set_lang(i18n::Lang::En);
         assert!(hint_at(88.0, y_mean, &v).unwrap().text.starts_with("Mean of the six pins: 6.25 A\n"));
@@ -1549,7 +1730,7 @@ mod tests {
             two.vals[idx::PIN0 + PINS + p] = Some(3.0);
         }
         let r2 = Reading::Data(two);
-        let v2 = View { reading: &r2, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v2 = View { reading: &r2, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         let y2 = amp_y(&cfg.limits, 3.0);
         assert!(hint_at(180.0, y2, &v2).unwrap().text.starts_with("Mean of the six pins of connector 2: 3.00 A"));
         assert_ne!(hint_at(40.0, y2, &v2).unwrap().id, 3); // über Stecker 1 liegt dort keine Linie
@@ -1557,7 +1738,7 @@ mod tests {
         assert!(hint_at(40.0, y_mean, &v2).unwrap().text.starts_with("Mittelwert der sechs Pins von Stecker 1: 6,25 A"));
         // Stecker ohne Strom: keine Linie
         let idle = Reading::Data(snap_idle());
-        let vi = View { reading: &idle, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: Some((120.0, 157.0)), minimal: false };
+        let vi = View { reading: &idle, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: Some((120.0, 157.0)), minimal: false, skin: Skin::Classic };
         assert_ne!(hint_at(88.0, BAR_BOTTOM - 0.5, &vi).map(|h| h.id), Some(3));
         assert_ne!(hint_at(140.0, 17.0, &vi).map(|h| h.id), Some(4));
     }
@@ -1587,7 +1768,7 @@ mod tests {
         let mut s = snapshot();
         s.vals[idx::PIN0 + 1] = None;
         let reading = Reading::Data(s);
-        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         i18n::set_lang(i18n::Lang::En);
         let (group_w, _) = bar_groups(1);
         let x_of = |p: usize| BAR_X0 + (p as f32 + 0.5) * group_w / PINS as f32;
@@ -1605,7 +1786,7 @@ mod tests {
         hot.vals[idx::PIN0 + 2] = Some(9.6);
         mon.update(Some(&hot), &cfg);
         let reading = Reading::Data(hot);
-        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         i18n::set_lang(i18n::Lang::De);
         // Σ 37,5 − 6,2 + 9,6 = 40,9 A × 12 V; Δ 3,6 A löst auch Schieflast aus
         assert_eq!(tray_tip(&v), "PinGuard\nStecker 491 W · Max 9,6 A (P3)\nÜBERSTROM · SCHIEFLAST");
@@ -1613,14 +1794,14 @@ mod tests {
         assert_eq!(tray_tip(&v), "PinGuard\nConnector 491 W · max 9.6 A (P3)\nOVERCURRENT · IMBALANCE");
         let off = Reading::Offline;
         let mon = Monitor::default();
-        let v = View { reading: &off, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v = View { reading: &off, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         assert_eq!(tray_tip(&v), "PinGuard\nTest not running");
         let stalled = Reading::Stalled;
-        let v = View { reading: &stalled, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v = View { reading: &stalled, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         assert_eq!(tray_tip(&v), "PinGuard\nTest not responding");
         assert!(tray_tip(&v).encode_utf16().count() < 128);
         let silent = Reading::NoValues;
-        let v = View { reading: &silent, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v = View { reading: &silent, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         assert_eq!(tray_tip(&v), "PinGuard\nNo values from the PSU");
     }
 
@@ -1633,7 +1814,7 @@ mod tests {
         hot.vals[idx::PIN0 + 2] = Some(9.6);
         mon.update_at(Some(&hot), &cfg, at(1_000, 32));
         let reading = Reading::Data(hot);
-        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 5_000, mean_legend: None, minimal: false };
+        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 5_000, mean_legend: None, minimal: false, skin: Skin::Classic };
         // Überstrom ist das zweite Statusfeld (ALARM S2 ausgeblendet)
         i18n::set_lang(i18n::Lang::De);
         let h = hint_at(200.0, 178.0, &v).unwrap();
@@ -1645,13 +1826,13 @@ mod tests {
         mon.update_at(None, &cfg, at(10_000, 33));
         mon.update_at(Some(&snapshot()), &cfg, at(72_000, 34));
         let reading = Reading::Data(snapshot());
-        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 99_000, mean_legend: None, minimal: false };
+        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 99_000, mean_legend: None, minimal: false, skin: Skin::Classic };
         assert!(hint_at(422.0, 77.0, &v).unwrap().text.ends_with("click to reset.\nTriggered 14:33, duration 1 min 2 s"));
         i18n::set_lang(i18n::Lang::De);
         assert!(hint_at(422.0, 77.0, &v).unwrap().text.ends_with("Ausgelöst 14:33 Uhr, Dauer 1 min 2 s"));
         // Zurücksetzen löscht das Gedächtnis
         mon.clear_faults();
-        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 99_000, mean_legend: None, minimal: false };
+        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 99_000, mean_legend: None, minimal: false, skin: Skin::Classic };
         assert!(!hint_at(200.0, 178.0, &v).unwrap().text.contains("Ausgelöst"));
         assert!(!hint_at(422.0, 77.0, &v).unwrap().text.contains("Ausgelöst"));
     }
@@ -1670,7 +1851,7 @@ mod tests {
         for s in 100..110 {
             mon.record_power(s, Some(if s == 104 { &hot } else { &base }));
         }
-        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v = View { reading: &reading, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         let l = metric_layout(&cfg);
         assert!(l.chart.is_some());
         i18n::set_lang(i18n::Lang::De);
@@ -1686,11 +1867,11 @@ mod tests {
         assert!(h.text.starts_with("Connector power over the last 2 minutes") && h.text.contains("Peak: 486 W (5 s ago)"), "{}", h.text);
         // auch ohne aktuelle Daten bleibt der Verlauf erklärt
         let off = Reading::Offline;
-        let v = View { reading: &off, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v = View { reading: &off, monitor: &mon, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         assert!(hint_at(300.0, 105.0, &v).is_some());
         // leerer Verlauf
         let empty = Monitor::default();
-        let v = View { reading: &off, monitor: &empty, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false };
+        let v = View { reading: &off, monitor: &empty, config: &cfg, source_name: "Test", now_ms: 0, mean_legend: None, minimal: false, skin: Skin::Classic };
         assert!(hint_at(300.0, 105.0, &v).unwrap().text.contains("Now: –\nPeak: –"));
     }
 
