@@ -122,6 +122,7 @@ pub struct Texts {
     pub menu_log_record: &'static str,
     pub menu_log_open: &'static str,
     pub menu_tray: &'static str,
+    pub menu_close_tray: &'static str,
     pub menu_autostart: &'static str,
     pub menu_autostart_min: &'static str,
     pub menu_minimal: &'static str,
@@ -134,6 +135,7 @@ pub struct Texts {
     pub btn_minimize: &'static str,
     pub btn_minimize_tray: &'static str,
     pub btn_close: &'static str,
+    pub btn_close_tray: &'static str,
     /// Umschaltknopf, je nach Zielansicht
     pub btn_minimal: &'static str,
     pub btn_full: &'static str,
@@ -227,6 +229,7 @@ static DE: Texts = Texts {
     menu_log_record: "Alarme aufzeichnen (events.csv)",
     menu_log_open: "Ordner öffnen",
     menu_tray: "In den Infobereich minimieren",
+    menu_close_tray: "Schließen in den Infobereich",
     menu_autostart: "Mit Windows starten",
     menu_autostart_min: "Minimiert starten",
     menu_minimal: "Minimalansicht	M",
@@ -236,6 +239,7 @@ static DE: Texts = Texts {
     btn_minimize: "Minimieren",
     btn_minimize_tray: "In den Infobereich minimieren",
     btn_close: "Beenden",
+    btn_close_tray: "In den Infobereich schließen",
     btn_minimal: "Minimalansicht (M)",
     btn_full: "Volle Ansicht (M)",
 
@@ -336,6 +340,7 @@ static EN: Texts = Texts {
     menu_log_record: "Record alarms (events.csv)",
     menu_log_open: "Open folder",
     menu_tray: "Minimize to notification area",
+    menu_close_tray: "Close to notification area",
     menu_autostart: "Start with Windows",
     menu_autostart_min: "Start minimized",
     menu_minimal: "Minimal view	M",
@@ -345,6 +350,7 @@ static EN: Texts = Texts {
     btn_minimize: "Minimize",
     btn_minimize_tray: "Minimize to tray",
     btn_close: "Exit",
+    btn_close_tray: "Close to tray",
     btn_minimal: "Minimal view (M)",
     btn_full: "Full view (M)",
 

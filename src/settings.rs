@@ -8,7 +8,8 @@
 //! Anzeige: `show_<key>` (0/1) mit `<key>` aus `Metric::key`.
 //! Sprache: `lang` = `auto` (nach Windows), `de` oder `en`; fehlt der
 //! Schlüssel (ältere INI), gilt `auto`. Ereignis-Log `event_log` (Standard 1),
-//! Infobereich `tray` (Standard 0), Minimalansicht `minimal` (Standard 0),
+//! Infobereich `tray` (Standard 0), Schließen in den Infobereich
+//! `close_to_tray` (Standard 0, wirkt nur mit `tray=1`), Minimalansicht `minimal` (Standard 0),
 //! Skin `skin` (`classic`, `stealth`, `harness`, `radar`, `strip`; Standard
 //! und bei unbekanntem Wert `classic`).
 //! Autostart steht nicht hier, sondern nur in der Registry.
@@ -35,12 +36,15 @@ pub struct Settings {
     /// Symbol im Infobereich, Minimieren blendet aus der Taskleiste aus
     /// (Standard aus)
     pub tray: bool,
+    /// Schließen (Knopf, Alt+F4, Taskleiste) blendet nur in den Infobereich
+    /// aus; wirkt nur zusammen mit `tray` (Standard aus)
+    pub close_to_tray: bool,
     pub config: Config,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { rect: None, topmost: false, minimal: false, skin: Skin::Classic, lang: LangPref::Auto, event_log: true, tray: false, config: Config::default() }
+        Settings { rect: None, topmost: false, minimal: false, skin: Skin::Classic, lang: LangPref::Auto, event_log: true, tray: false, close_to_tray: false, config: Config::default() }
     }
 }
 
@@ -81,6 +85,7 @@ impl Settings {
                 }
                 "event_log" => s.event_log = v == "1",
                 "tray" => s.tray = v == "1",
+                "close_to_tray" => s.close_to_tray = v == "1",
                 "lang" => {
                     if let Some(l) = LangPref::from_key(v) {
                         s.lang = l;
@@ -142,6 +147,8 @@ impl Settings {
         out += &format!("skin={}\n", self.skin.key());
         out += "# Infobereich: Symbol zeigen, Minimieren blendet aus der Taskleiste aus\n";
         out += &format!("tray={}\n", self.tray as u8);
+        out += "# Schließen blendet nur in den Infobereich aus (nur mit tray=1)\n";
+        out += &format!("close_to_tray={}\n", self.close_to_tray as u8);
         out += "# Neue Alarme in events.csv aufzeichnen\n";
         out += &format!("event_log={}\n", self.event_log as u8);
         out += "# Sprache: auto (nach Windows), de, en\n";
@@ -201,7 +208,7 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let mut s = Settings { rect: Some((-1700, 120, 660, 294)), topmost: true, minimal: true, skin: Skin::Radar, lang: LangPref::En, event_log: false, tray: true, config: Config::default() };
+        let mut s = Settings { rect: Some((-1700, 120, 660, 294)), topmost: true, minimal: true, skin: Skin::Radar, lang: LangPref::En, event_log: false, tray: true, close_to_tray: true, config: Config::default() };
         s.config.show[Metric::History as usize] = true;
         s.config.show[Metric::MeanLine as usize] = true;
         s.config.show[Metric::WarnLine as usize] = false;
@@ -237,7 +244,8 @@ mod tests {
         let s = Settings::parse("x=1\ny=2\nw=600\nh=300\ntopmost=0\n");
         assert_eq!(s.config, Config::default());
         // neue Schlüssel fehlen: Log an, Tray aus, keine Verlaufskurve
-        assert!(s.event_log && !s.tray && !s.minimal && !s.config.shows(Metric::History));
+        assert!(s.event_log && !s.tray && !s.close_to_tray && !s.minimal && !s.config.shows(Metric::History));
+        assert!(Settings::parse("close_to_tray=1").close_to_tray && !Settings::parse("close_to_tray=ja").close_to_tray);
         assert!(Settings::parse("minimal=1").minimal && !Settings::parse("minimal=ja").minimal);
         // ohne `skin` (ältere INI) und bei unbekanntem Wert: klassisch
         assert_eq!(s.skin, Skin::Classic);

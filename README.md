@@ -145,8 +145,8 @@ Note: PSU power is the DC output power. The draw from the wall is roughly PSU po
 - **Click the status line or the connection dot:** clear latched alarms.
 - **Double-click:** reset the peaks.
 - **Right-click:** menu with reset, *Limits and alarms …*, *Minimal view*, *Skin*, *Always on top*,
-  *Minimize to notification area*, *Start with Windows*, *Start minimized*, *Language*,
-  *Event log* and *Exit*.
+  *Minimize to notification area*, *Close to notification area*, *Start with Windows*,
+  *Start minimized*, *Language*, *Event log* and *Exit*.
 - **Start minimized:** available while *Start with Windows* is on. PinGuard then starts
   minimized with Windows, or only as the notification area icon if *Minimize to notification
   area* is on. Starting it by hand still opens the window.
@@ -203,6 +203,11 @@ With *Minimize to notification area* enabled, minimizing hides the window from t
 the notification area shows the state: **green** = OK, **yellow** = warning level or a latched
 alarm, **red** = alarm active, **grey** = no data. Its tooltip shows connector power, the highest
 pin and active alarms. Left-click brings the window back, right-click opens the menu.
+
+*Close to notification area* (available while *Minimize to notification area* is on) keeps
+PinGuard running when you close the window: the close button, Alt+F4 and *Close window* in the
+taskbar only hide it, like minimizing. Monitoring, alarms and the event log carry on. To quit,
+use *Exit* in the menu of the window or the notification area icon.
 
 ### Limits and alarms
 

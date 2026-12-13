@@ -60,6 +60,11 @@ const CMD_TRAY: usize = 12;
 const CMD_AUTOSTART: usize = 13;
 const CMD_MINIMAL: usize = 14;
 const CMD_AUTOSTART_MIN: usize = 15;
+const CMD_CLOSE_TRAY: usize = 16;
+/// Wirklich beenden (Menü „Beenden“), unabhängig von „Schließen in den
+/// Infobereich“. Gepostet, damit das Fenster nicht mitten in `show_menu`
+/// zerstört wird (`App` wird in WM_DESTROY freigegeben).
+const WM_EXIT: u32 = WM_APP + 2;
 /// Skins in der Reihenfolge von `render::SKINS` (zusammenhängend, für
 /// `CheckMenuRadioItem`)
 const CMD_SKIN0: usize = 20;
@@ -115,6 +120,7 @@ impl App {
             let text = match b {
                 render::WinButton::Minimize if self.settings.tray => tx.btn_minimize_tray,
                 render::WinButton::Minimize => tx.btn_minimize,
+                render::WinButton::Close if self.closes_to_tray() => tx.btn_close_tray,
                 render::WinButton::Close => tx.btn_close,
                 render::WinButton::View if self.settings.minimal => tx.btn_full,
                 render::WinButton::View => tx.btn_minimal,
@@ -304,6 +310,32 @@ impl App {
         self.tray.set(status, &tip);
     }
 
+    /// Schließt das Fenster nur in den Infobereich (Option an und das
+    /// Tray-Symbol ist eingeschaltet)?
+    fn closes_to_tray(&self) -> bool {
+        self.settings.tray && self.settings.close_to_tray
+    }
+
+    /// Minimieren; mit Tray-Option blendet WM_SIZE das Fenster zusätzlich
+    /// aus der Taskleiste aus (nur wenn das Symbol eingetragen ist).
+    fn minimize(&mut self, hwnd: HWND) {
+        // Knöpfe ausblenden: beim Minimieren kommt kein Verlassen-Ereignis mehr.
+        self.renderer.chrome = render::Chrome::default();
+        self.tip_leave(hwnd);
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+        }
+    }
+
+    /// Wirklich beenden: Position sichern, Fenster zerstören.
+    fn exit(&mut self, hwnd: HWND) {
+        self.save_rect(hwnd);
+        self.settings.save();
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+
     /// Fenster aus Taskleiste/Infobereich wiederherstellen und nach vorne holen.
     fn restore(&mut self, hwnd: HWND) {
         unsafe {
@@ -488,6 +520,13 @@ unsafe fn show_menu(hwnd: HWND, app: &mut App, mut pt: POINT) {
     append(menu, MF_STRING | top, CMD_TOPMOST, tx.menu_topmost);
     let tray_on = if app.settings.tray { MF_CHECKED } else { MF_UNCHECKED };
     append(menu, MF_STRING | tray_on, CMD_TRAY, tx.menu_tray);
+    // Nur mit Tray-Symbol wählbar (sonst wäre das Fenster nicht erreichbar)
+    let close_flags = match (app.settings.tray, app.settings.close_to_tray) {
+        (true, true) => MF_CHECKED,
+        (true, false) => MF_UNCHECKED,
+        (false, on) => MF_GRAYED | if on { MF_CHECKED } else { MF_UNCHECKED },
+    };
+    append(menu, MF_STRING | close_flags, CMD_CLOSE_TRAY, tx.menu_close_tray);
     // Zustand aus der Registry, nicht aus der INI
     let auto = autostart::state();
     let auto_on = if auto.is_some() { MF_CHECKED } else { MF_UNCHECKED };
@@ -562,7 +601,11 @@ unsafe fn show_menu(hwnd: HWND, app: &mut App, mut pt: POINT) {
             }
         }
         CMD_EXIT => {
-            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(hwnd, WM_EXIT, WPARAM(0), LPARAM(0));
+        }
+        CMD_CLOSE_TRAY => {
+            app.settings.close_to_tray = !app.settings.close_to_tray;
+            app.settings.save();
         }
         CMD_TRAY => {
             app.settings.tray = !app.settings.tray;
@@ -698,14 +741,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let pt = lparam_point(lp);
                 let (bx, by) = app.renderer.to_base(pt.x, pt.y);
                 match app.button_at(bx, by) {
-                    Some(render::WinButton::Minimize) => {
-                        // Knöpfe ausblenden: beim Minimieren kommt kein
-                        // Verlassen-Ereignis mehr. Mit Tray-Option blendet
-                        // WM_SIZE das Fenster zusätzlich aus.
-                        app.renderer.chrome = render::Chrome::default();
-                        app.tip_leave(hwnd);
-                        let _ = ShowWindow(hwnd, SW_MINIMIZE);
-                    }
+                    Some(render::WinButton::Minimize) => app.minimize(hwnd),
                     Some(render::WinButton::View) => {
                         app.set_minimal(hwnd, !app.settings.minimal);
                         // Knöpfe sitzen jetzt woanders
@@ -811,10 +847,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 app.settings.save();
                 LRESULT(0)
             }
+            // Schließknopf, Alt+F4 und „Fenster schließen“ in der Taskleiste.
+            // Mit „Schließen in den Infobereich“ nur ausblenden; ein bereits
+            // ausgeblendetes Fenster beendet trotzdem (z. B. `taskkill` ohne
+            // /F), sonst ließe sich PinGuard von außen nicht beenden.
             WM_CLOSE => {
-                app.save_rect(hwnd);
-                app.settings.save();
-                let _ = DestroyWindow(hwnd);
+                if app.closes_to_tray() && IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                    app.minimize(hwnd);
+                } else {
+                    app.exit(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_EXIT => {
+                app.exit(hwnd);
                 LRESULT(0)
             }
             WM_DESTROY => {
