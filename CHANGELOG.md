@@ -4,7 +4,7 @@ All notable changes to PinGuard. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.1] - 2026-12-17
 
 ### Changed
 
@@ -50,5 +50,5 @@ All notable changes to PinGuard. The format follows
 - The *ALARM C1* field is hidden when only connector 2 carries current, as *ALARM C2* already
   was for connector 2. An active or latched alarm of an unused connector still shows.
 
-[Unreleased]: https://github.com/mortan/PinGuard/compare/v0.2.0...HEAD
+[0.2.1]: https://github.com/mortan/PinGuard/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/mortan/PinGuard/compare/v0.1.1...v0.2.0
