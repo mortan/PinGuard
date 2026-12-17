@@ -11,7 +11,8 @@
 //! Infobereich `tray` (Standard 0), Schließen in den Infobereich
 //! `close_to_tray` (Standard 0, wirkt nur mit `tray=1`), Minimalansicht `minimal` (Standard 0),
 //! Skin `skin` (`classic`, `stealth`, `harness`, `radar`, `strip`; Standard
-//! und bei unbekanntem Wert `classic`).
+//! und bei unbekanntem Wert `stealth`; fehlt der Schlüssel in einer
+//! vorhandenen INI (Version vor den Skins), bleibt es bei `classic`).
 //! Autostart steht nicht hier, sondern nur in der Registry.
 
 use crate::i18n::LangPref;
@@ -27,7 +28,7 @@ pub struct Settings {
     /// Minimalansicht: nur Pin-Balken, Steckerleistung und Sammelstatus
     /// (Standard aus)
     pub minimal: bool,
-    /// Aussehen der Oberfläche (Standard: klassisch)
+    /// Aussehen der Oberfläche (Standard: Stealth)
     pub skin: Skin,
     /// Gewählte Sprache der Oberfläche
     pub lang: LangPref,
@@ -44,7 +45,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { rect: None, topmost: false, minimal: false, skin: Skin::Classic, lang: LangPref::Auto, event_log: true, tray: false, close_to_tray: false, config: Config::default() }
+        Settings { rect: None, topmost: false, minimal: false, skin: Skin::default(), lang: LangPref::Auto, event_log: true, tray: false, close_to_tray: false, config: Config::default() }
     }
 }
 
@@ -63,6 +64,9 @@ impl Settings {
         let mut s = Settings::default();
         let (mut x, mut y, mut w, mut h) = (None, None, None, None);
         let mut lim = s.config.limits;
+        // Eine INI ohne `skin` stammt aus einer Version vor den Skins: Das
+        // vorhandene Aussehen bleibt, der neue Standard gilt nur ohne INI.
+        s.skin = Skin::Classic;
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             let (k, v) = (k.trim(), v.trim());
@@ -79,9 +83,7 @@ impl Settings {
                 "topmost" => s.topmost = v == "1",
                 "minimal" => s.minimal = v == "1",
                 "skin" => {
-                    if let Some(k) = Skin::from_key(v) {
-                        s.skin = k;
-                    }
+                    s.skin = Skin::from_key(v).unwrap_or_default();
                 }
                 "event_log" => s.event_log = v == "1",
                 "tray" => s.tray = v == "1",
@@ -227,7 +229,7 @@ mod tests {
         s.config.show[Metric::Load as usize] = true;
         s.config.show[Metric::Fan as usize] = false;
         assert_eq!(Settings::parse(&s.serialize()), s);
-        assert_eq!(Settings::parse("garbage\nx=1"), Settings::default());
+        assert_eq!(Settings::parse("garbage\nx=1"), Settings { skin: Skin::Classic, ..Settings::default() });
         for l in [LangPref::Auto, LangPref::De, LangPref::En] {
             let s = Settings { lang: l, ..Settings::default() };
             assert_eq!(Settings::parse(&s.serialize()).lang, l);
@@ -247,9 +249,12 @@ mod tests {
         assert!(s.event_log && !s.tray && !s.close_to_tray && !s.minimal && !s.config.shows(Metric::History));
         assert!(Settings::parse("close_to_tray=1").close_to_tray && !Settings::parse("close_to_tray=ja").close_to_tray);
         assert!(Settings::parse("minimal=1").minimal && !Settings::parse("minimal=ja").minimal);
-        // ohne `skin` (ältere INI) und bei unbekanntem Wert: klassisch
+        // ohne INI: Stealth; ohne `skin` (ältere INI): klassisch wie bisher;
+        // unbekannter Wert: Standard
+        assert_eq!(Settings::default().skin, Skin::Stealth);
         assert_eq!(s.skin, Skin::Classic);
-        assert_eq!(Settings::parse("skin=neon").skin, Skin::Classic);
+        assert_eq!(Settings::parse("skin=neon").skin, Skin::Stealth);
+        assert_eq!(Settings::parse("skin=classic").skin, Skin::Classic);
         assert_eq!(Settings::parse("skin = strip").skin, Skin::Strip);
         assert!(s.config.shows(Metric::WarnLine) && !s.config.shows(Metric::MeanLine));
         let s3 = Settings::parse("show_warn_line=0\nshow_mean_line=1");

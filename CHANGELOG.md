@@ -4,6 +4,13 @@ All notable changes to PinGuard. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **Stealth** is the default skin. This applies to a new installation only: an existing
+  `pinguard.ini` keeps its skin, and one from a version before 0.2.0 keeps the classic look.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
@@ -43,4 +50,5 @@ All notable changes to PinGuard. The format follows
 - The *ALARM C1* field is hidden when only connector 2 carries current, as *ALARM C2* already
   was for connector 2. An active or latched alarm of an unused connector still shows.
 
+[Unreleased]: https://github.com/mortan/PinGuard/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/mortan/PinGuard/compare/v0.1.1...v0.2.0

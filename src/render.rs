@@ -23,8 +23,9 @@ mod skins;
 /// Layout in diesem Modul, die übrigen zeichnet `skins.rs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Skin {
-    #[default]
     Classic = 0,
+    /// Standard bei neuer Installation (siehe `Settings::parse`)
+    #[default]
     Stealth = 1,
     Harness = 2,
     Radar = 3,

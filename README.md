@@ -13,16 +13,15 @@ PinGuard is made to sit on a second monitor while you game, so it is built to co
 - **No GPU load at all**: no Direct3D, no overlay hooks, no animation loop. It only redraws when new data arrives
 - A single **~400 KB** EXE, with no installer and no runtime
 
-![Full view: live pin currents rising until pin 3 triggers an overcurrent alarm, which stays latched](docs/demo.gif)
+![Pin currents rise in the default skin, Stealth, until pin 3 triggers an overcurrent alarm; the window then switches through the Harness, Hex radar, Strip and Classic skins while the alarm stays latched](docs/demo.gif)
+
+The demo starts in the default skin, Stealth, and then goes through the four other
+[skins](#skins), from a hexagon radar to a flat strip for the edge of a screen. The bar with the
+skin names is only part of the picture.
 
 The same load cycle in the minimal view:
 
 ![Minimal view: only the pin bars, connector power and one status field](docs/minimal.gif)
-
-Four more [skins](#skins) change the look, from a hexagon radar to a flat strip for the edge of
-a screen:
-
-![Hex radar skin: the six pins as the corners of a hexagon](docs/skins/radar.png)
 
 ## Requirements
 
@@ -123,14 +122,18 @@ Settings are stored in `%APPDATA%\PinGuard\pinguard.ini`.
 | Area | Content |
 |---|---|
 | Pin bars | The 6 pins of the active connector. Green below 8.5 A, yellow from 8.5 A, red from 9.2 A (the 12V-2x6 per-pin limit). At 600 W spread evenly, each pin carries 8.33 A, so a healthy connector stays green; yellow means a pin carries clearly more than its share. A small line marks each pin's peak. An optional dashed line shows the pin average. Connector 2 only appears once it carries current. |
-| Connector | Power, total current, highest pin, imbalance. Optional: load relative to 600 W and GPU board power. |
+| Connector | Power as the large figure, below it total current, highest pin, imbalance. Optional: load relative to 600 W and GPU board power. |
 | PSU | DC output power, efficiency, temperature, fan speed. Can be replaced by a **2-minute history chart** of connector power. |
-| Rails | 12 V / 5 V / 3.3 V voltage and current. |
-| Connection dot | Next to the PSU heading. Green = data is coming in, red = no data, orange ring = the connection was lost in the meantime. |
+| Rails | 12 V / 5 V / 3.3 V voltage and current in one line; the tooltip names the rail. |
+| Connection dot | In front of the title. Green = data is coming in, red = no data, orange ring = the connection was lost in the meantime. |
 | Status line | **ALARM C1/C2** (alarm reported by the PSU itself), **OVERCURRENT** (a pin above the red limit), **IMBALANCE**. Red = active, orange outline = was active (latched until you click it). |
+| Window frame | The overall state: red while an alarm is active, orange while one is latched. |
 
-With the history chart enabled, the PSU group shows connector power over the last two minutes,
-with the peak marked:
+This describes the default skin, Stealth; the other [skins](#skins) arrange the same content
+differently.
+
+With the history chart enabled, it takes the place of the PSU values and shows connector power
+over the last two minutes, with the peak marked:
 
 ![History chart following a load cycle: power climbs to a 690 W peak and drops again, then the imbalance alarm fires](docs/history.gif)
 
@@ -172,13 +175,19 @@ returns to the full view. The window keeps its height, and the choice is remembe
 Right-click → *Skin* or the **S** key changes the look. The data, limits, alarms and tooltips are
 the same in every skin, and each one has a full and a minimal view. The choice is remembered.
 
-**Classic** is the layout shown above. The pictures of the other four show their full and minimal
-view at the same moment: high load, pin 3 in the yellow range.
+**Stealth** is the default and the skin shown above. If you already used a version without
+skins, PinGuard keeps the classic look until you switch. The pictures show each skin's full and
+minimal view at the same moment: high load, pin 3 in the yellow range.
 
 **Stealth:** segmented pin bars, connector power in large type, slanted status fields and angled
 window corners.
 
 ![Stealth skin, full view](docs/skins/stealth.png) ![Stealth skin, minimal view](docs/skins/stealth-minimal.png)
+
+**Classic:** the original layout with rounded panels, solid pin bars and the metrics in two
+groups, *Connector* and *PSU*.
+
+![Classic skin, full view](docs/skins/classic.png) ![Classic skin, minimal view](docs/skins/classic-minimal.png)
 
 **Harness:** six horizontal wires run into the connector on the right; each contact shows its
 pin's current.
@@ -197,16 +206,15 @@ and up to three metrics.
 
 ![Strip skin, minimal view](docs/skins/strip-minimal.png)
 
-In the new skins the window frame shows the overall state: red while an alarm is active, orange
-while one is latched. The connection dot sits in front of the title. Clicking a status field or
-the dot clears latched alarms, as in the classic skin.
+Clicking a status field or the connection dot clears latched alarms in every skin.
 
-What differs from the classic skin:
+What differs between the skins:
 
-- Connector power is always the large figure (unless you hide it); the remaining metrics you have
-  enabled follow next to it. The strip shows the first three of: highest pin, imbalance, PSU
-  power, temperature, efficiency, fan, total current, load, GPU power.
-- The rails are one line of voltage and current without a heading; the tooltip names the rail.
+- The classic skin has no colored window frame, its connection dot sits next to the PSU heading,
+  connector power is one figure among the others, and each rail has its own heading.
+- In the other skins connector power is always the large figure (unless you hide it); the
+  remaining metrics you have enabled follow next to it. The strip shows the first three of:
+  highest pin, imbalance, PSU power, temperature, efficiency, fan, total current, load, GPU power.
 - The strip has no rails and no history chart. In its minimal view the metrics are
   dropped.
 - With two connectors in use, the hex radar draws connector 2 as a light outline over connector 1
