@@ -19,6 +19,7 @@ All notable changes to PinGuard. The format follows
 
 ### Changed
 
+- Drawing the window takes about half to a third of the CPU time; the picture is unchanged.
 - An existing installation switches to *Automatic*: it keeps using Afterburner as before and
   only reads the PSU itself while Afterburner delivers no PSU values.
 - The settings dialog, the data source dialogs and the right-click menu are dark, matching the

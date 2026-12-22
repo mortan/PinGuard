@@ -807,11 +807,6 @@ pub struct Renderer {
     /// Skalierung Basis → DIP und Versatz in DIPs (für Hit-Tests).
     pub scale: f32,
     pub offset: (f32, f32),
-    // Backbuffer
-    mem_dc: HDC,
-    bmp: HBITMAP,
-    old_bmp: HGDIOBJ,
-    buf_size: (i32, i32),
     // Schriften für die aktuelle Pixelskalierung
     fonts: Vec<HFONT>,
     font_px: f32,
@@ -857,10 +852,6 @@ impl Renderer {
             dpi: 96.0,
             scale: 1.0,
             offset: (0.0, 0.0),
-            mem_dc: HDC::default(),
-            bmp: HBITMAP::default(),
-            old_bmp: HGDIOBJ::default(),
-            buf_size: (0, 0),
             fonts: Vec::new(),
             font_px: 0.0,
             mean_legend: None,
@@ -875,21 +866,9 @@ impl Renderer {
         self.dpi = dpi.max(48) as f32;
     }
 
-    unsafe fn free_buffer(&mut self) {
-        if !self.mem_dc.is_invalid() {
-            SelectObject(self.mem_dc, self.old_bmp);
-            let _ = DeleteObject(self.bmp);
-            let _ = DeleteDC(self.mem_dc);
-        }
-        self.mem_dc = HDC::default();
-        self.bmp = HBITMAP::default();
-        self.buf_size = (0, 0);
-    }
-
-    /// Gibt Backbuffer und Schriften frei (z. B. wenn minimiert).
+    /// Gibt die Schriften frei (z. B. wenn minimiert).
     pub fn discard(&mut self) {
         unsafe {
-            self.free_buffer();
             for f in self.fonts.drain(..) {
                 let _ = DeleteObject(f);
             }
@@ -910,20 +889,6 @@ impl Renderer {
     pub fn to_base(&self, x: i32, y: i32) -> (f32, f32) {
         let k = self.dpi / 96.0;
         ((x as f32 / k - self.offset.0) / self.scale, (y as f32 / k - self.offset.1) / self.scale)
-    }
-
-    unsafe fn ensure_buffer(&mut self, wnd_dc: HDC, w: i32, h: i32) {
-        if self.buf_size == (w, h) && !self.mem_dc.is_invalid() {
-            return;
-        }
-        self.free_buffer();
-        self.mem_dc = CreateCompatibleDC(wnd_dc);
-        // Geräteabhängige Bitmap: liegt nicht im privaten Speicher des Prozesses
-        // (eine DIB-Section wäre ~10 % schneller, kostet aber w*h*4 Byte RAM).
-        self.bmp = CreateCompatibleBitmap(wnd_dc, w, h);
-        self.old_bmp = SelectObject(self.mem_dc, self.bmp);
-        SetBkMode(self.mem_dc, TRANSPARENT);
-        self.buf_size = (w, h);
     }
 
     /// Schriften für die Pixelskalierung `px`; die Skins haben ihren eigenen
@@ -963,9 +928,9 @@ impl Renderer {
         let skinned = v.skin != Skin::Classic;
         let (panel, accent) = if skinned { (skins::BG2, skins::ACCENT2) } else { (PANEL, ACCENT) };
         unsafe {
-            self.ensure_buffer(wnd_dc, w as i32, h as i32);
             self.ensure_fonts(px, skinned);
-            let dc = self.mem_dc;
+            let Some(buf) = Backbuffer::new(wnd_dc, w as i32, h as i32) else { return };
+            let dc = buf.dc;
             let mut g: *mut GpGraphics = std::ptr::null_mut();
             if GdipCreateFromHDC(dc, &mut g).0 != 0 {
                 return;
@@ -1008,6 +973,54 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         self.discard();
         unsafe { GdiplusShutdown(self.gdip_token) };
+    }
+}
+
+/// Backbuffer für genau ein Bild; `Drop` gibt ihn wieder frei.
+///
+/// Eine DIB-Section, weil GDI+ geglättete Formen darin 3- bis 5-mal schneller
+/// zeichnet als in einer geräteabhängigen Bitmap (ganzes Bild etwa ein Drittel
+/// der Zeit, pixelgleich). Sie belegt w*h*4 Byte im Prozess, deshalb lebt sie
+/// nur während des Zeichnens; das Anlegen kostet je Bild etwa 0,3 ms.
+struct Backbuffer {
+    dc: HDC,
+    bmp: HBITMAP,
+    old_bmp: HGDIOBJ,
+}
+
+impl Backbuffer {
+    unsafe fn new(wnd_dc: HDC, w: i32, h: i32) -> Option<Self> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // oberste Zeile zuerst
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let bmp = CreateDIBSection(wnd_dc, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        let dc = CreateCompatibleDC(wnd_dc);
+        if dc.is_invalid() {
+            let _ = DeleteObject(bmp);
+            return None;
+        }
+        let old_bmp = SelectObject(dc, bmp);
+        SetBkMode(dc, TRANSPARENT);
+        Some(Backbuffer { dc, bmp, old_bmp })
+    }
+}
+
+impl Drop for Backbuffer {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old_bmp);
+            let _ = DeleteObject(self.bmp);
+            let _ = DeleteDC(self.dc);
+        }
     }
 }
 

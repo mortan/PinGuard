@@ -23,6 +23,9 @@ Skins (release build, `--mock`, which redraws twice a second, 826 px wide at 144
 five at once): classic 14.1 MB working set, 2.9 MB private, 0.045 % CPU; Stealth 15.5 / 3.1 /
 0.063 %; Harness 13.2 / 2.9 / 0.063 %; Hex radar 15.9 / 3.2 / 0.072 %; Strip 13.1 / 2.9 / 0.018 %;
 4 threads each. Compare skins only within one such run, not with the live figures above.
+These figures predate the per-frame DIB backbuffer. Old and new build side by side (`--mock`, 1109 px
+wide, 48 s, CPU time per second): classic 8.1 → 4.6 ms, Stealth 14.3 → 4.6, Harness 20.5 → 7.2, Hex
+radar 18.2 → 5.5, Strip 3.6 → 2.0; memory between frames unchanged.
 
 Thresholds: 12V-2x6 spec allows 9.2 A per pin (≈ 8.3 A/pin at 600 W). Default colors: green < 8.5 A,
 yellow 8.5–9.2 A, red ≥ 9.2 A, full scale 12 A. Imbalance defaults to percent (30 % above 20 A);
@@ -111,6 +114,10 @@ src/
 
 - **No Direct2D / D3D / GPU APIs and no UI framework.** Direct2D loads D3D11/WARP, RTSS then injects
   into the process (43 MB WS vs. 14 MB now). Draw with GDI+/GDI into a backbuffer.
+- The backbuffer is a **DIB section that lives for one frame only** (`Backbuffer` in `render.rs`).
+  A device-dependent bitmap makes every antialiased GDI+ shape 3 to 5 times slower, a permanent DIB
+  costs width × height × 4 bytes of private memory. Fill full-window areas without antialiasing
+  (`fill_bg`).
 - **No continuous rendering.** Poll every 250 ms, redraw only when values change or on
   `WM_PAINT`/resize; nothing is drawn while minimized.
 - Look up MAHM entries **by name, never by index**; rebuild the lookup when `dwNumEntries` changes.

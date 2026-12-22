@@ -828,7 +828,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_SIZE => {
                 let minimized = wp.0 == SIZE_MINIMIZED as usize;
                 if minimized {
-                    // Backbuffer freigeben, solange nichts zu sehen ist.
+                    // Schriften freigeben, solange nichts zu sehen ist.
                     app.renderer.discard();
                     app.tip_leave(hwnd);
                     // Mit Tray-Symbol: aus der Taskleiste ausblenden. Nur wenn

@@ -559,6 +559,16 @@ impl Painter<'_> {
         self.text_width_i(s, f as usize)
     }
 
+    /// Deckende Fläche über das ganze Fenster. Ohne Glättung, weil keine Kante
+    /// zu sehen ist: mit Glättung kostet sie so viel wie viele Balken.
+    fn fill_bg(&self, r: R, c: u32) {
+        unsafe {
+            GdipSetSmoothingMode(self.g, SmoothingModeNone);
+            self.fill(r, c, 1.0);
+            GdipSetSmoothingMode(self.g, SmoothingModeAntiAlias);
+        }
+    }
+
     fn dot(&self, x: f32, y: f32, r: f32, c: u32) {
         self.fill_round(rect(x - r, y - r, x + r, y + r), r, c, 1.0);
     }
@@ -657,11 +667,11 @@ pub(super) fn draw(p: &Painter, v: &View) {
     let calm = edge == EDGE;
     let all = rect(-40.0, -40.0, l.w + 40.0, l.h + 40.0);
     if v.skin == Skin::Harness {
-        p.fill(all, BG2, 1.0);
+        p.fill_bg(all, BG2);
         p.fill_round(rect(3.0, 3.0, l.w - 3.0, l.h - 3.0), 6.0, edge, 1.0);
         p.fill_round(rect(4.0, 4.0, l.w - 4.0, l.h - 4.0), 5.0, BG2, 1.0);
     } else {
-        p.fill(all, edge, 1.0);
+        p.fill_bg(all, edge);
         let pts: Vec<PointF> = outline(v.skin, v.minimal, 1.0).into_iter().map(|(x, y)| PointF { X: x, Y: y }).collect();
         p.poly(&pts, BG2, 1.0);
         if calm {
