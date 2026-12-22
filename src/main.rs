@@ -13,6 +13,7 @@
 
 mod autostart;
 mod dlg_theme;
+mod dlg_tip;
 mod events;
 mod i18n;
 mod model;
@@ -43,9 +44,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TM
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const TIMER_ID: usize = 1;
-/// Verzögerung, bis ein Tooltip erscheint.
 const TIMER_TIP: usize = 2;
-const TIP_DELAY_MS: u32 = 450;
 // Werte aus WinUser.h
 const WM_NCMOUSELEAVE: u32 = 0x02A2;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -228,7 +227,7 @@ impl App {
             match hint {
                 Some(h) if self.tip.visible => self.tip.show(&h.text, screen, GetDpiForWindow(hwnd)),
                 Some(_) => {
-                    SetTimer(hwnd, TIMER_TIP, TIP_DELAY_MS, None);
+                    SetTimer(hwnd, TIMER_TIP, tip::DELAY_MS, None);
                 }
                 None => self.tip_cancel(hwnd),
             }

@@ -7,11 +7,11 @@ imbalance, and keeps an eye on power, efficiency, temperature and fan.
 PinGuard is made to sit on a second monitor while you game, so it is built to cost you
 **practically nothing**:
 
-- **~3 MB RAM** as shown in Task Manager (the working set of ~14–17 MB also counts Windows DLLs
+- **~3 MB RAM** as shown in Task Manager (the working set of ~14–19 MB also counts Windows DLLs
   that are shared with other programs)
-- **0.03 % CPU** on average (about 4 ms of work per second, 4 threads)
+- **0.01 % CPU** on average (about 2 ms of work per second)
 - **No GPU load at all**: no Direct3D, no overlay hooks, no animation loop. It only redraws when new data arrives
-- A single **~400 KB** EXE, with no installer and no runtime
+- A single **~450 KB** EXE, with no installer and no runtime
 
 ![Pin currents rise in the default skin, Stealth, until pin 3 triggers an overcurrent alarm; the window then switches through the Harness, Hex radar, Strip and Classic skins while the alarm stays latched](docs/demo.gif)
 
@@ -214,24 +214,11 @@ and up to three metrics.
 
 Clicking a status field or the connection dot clears latched alarms in every skin.
 
-What differs between the skins:
+Good to know:
 
-- The classic skin has no colored window frame, its connection dot sits next to the PSU heading,
-  connector power is one figure among the others, and each rail has its own heading.
-- In the other skins connector power is always the large figure (unless you hide it); the
-  remaining metrics you have enabled follow next to it. The strip shows the first three of:
-  highest pin, imbalance, PSU power, temperature, efficiency, fan, total current, load, GPU power.
-- The strip has no rails and no history chart. In its minimal view the metrics are
-  dropped.
-- With two connectors in use, the hex radar draws connector 2 as a light outline over connector 1
-  and shows both values at every corner.
-- The skins with angled corners (Stealth, Hex radar, Strip) have no window shadow.
-
-The window keeps its scale when you switch, so the strip is as wide as the other skins and a
-quarter as high.
-
-All skins need the same memory. Stealth, Harness and Hex radar take about one and a half times
-the CPU time of the classic skin for each redraw, the strip less than half.
+- **Strip** has room for only three of your enabled metrics and shows neither the rails nor the
+  history chart. Its minimal view has no metrics.
+- **Hex radar** with two connectors in use draws connector 2 as a light outline over connector 1.
 
 ### Tray
 
@@ -247,7 +234,8 @@ use *Exit* in the menu of the window or the notification area icon.
 
 ### Limits and alarms
 
-Right-click → *Limits and alarms …* (changes apply immediately):
+Right-click → *Limits and alarms …* (changes apply immediately). Hover over a setting for a tooltip
+with what it does, its default and allowed range, and why it is greyed out:
 
 | Setting | Default |
 |---|---|

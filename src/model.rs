@@ -81,6 +81,8 @@ pub mod field {
     pub const IMB_MIN_LOAD: usize = 5;
     pub const RATED_W: usize = 6;
     pub const COUNT: usize = 7;
+    /// Erlaubter Bereich je Feld
+    pub const RANGE: [(f32, f32); COUNT] = [(0.1, 50.0), (0.1, 50.0), (1.0, 50.0), (0.1, 50.0), (1.0, 500.0), (0.0, 300.0), (50.0, 2000.0)];
 }
 
 impl Limits {
@@ -157,30 +159,33 @@ impl Limits {
     /// Prüft die Werte; bei einem Fehler: (Feldindex aus `field`, Meldung
     /// in der aktuellen Sprache).
     pub fn validate(&self) -> Result<(), (usize, &'static str)> {
-        let ok = |v: f32, lo: f32, hi: f32| v.is_finite() && v >= lo && v <= hi;
+        let ok = |v: f32, f: usize| {
+            let (lo, hi) = field::RANGE[f];
+            v.is_finite() && v >= lo && v <= hi
+        };
         let t = crate::i18n::t();
-        if !ok(self.pin_warn_a, 0.1, 50.0) {
+        if !ok(self.pin_warn_a, field::PIN_WARN) {
             return Err((field::PIN_WARN, t.err_warn_range));
         }
-        if !ok(self.pin_limit_a, 0.1, 50.0) {
+        if !ok(self.pin_limit_a, field::PIN_LIMIT) {
             return Err((field::PIN_LIMIT, t.err_limit_range));
         }
         if self.pin_warn_a > self.pin_limit_a {
             return Err((field::PIN_WARN, t.err_warn_above));
         }
-        if !ok(self.full_scale_a, 1.0, 50.0) {
+        if !ok(self.full_scale_a, field::FULL_SCALE) {
             return Err((field::FULL_SCALE, t.err_full_scale));
         }
-        if !ok(self.imbalance_a, 0.1, 50.0) {
+        if !ok(self.imbalance_a, field::IMB_A) {
             return Err((field::IMB_A, t.err_imb_a));
         }
-        if !ok(self.imbalance_pct, 1.0, 500.0) {
+        if !ok(self.imbalance_pct, field::IMB_PCT) {
             return Err((field::IMB_PCT, t.err_imb_pct));
         }
-        if !ok(self.imbalance_min_load_a, 0.0, 300.0) {
+        if !ok(self.imbalance_min_load_a, field::IMB_MIN_LOAD) {
             return Err((field::IMB_MIN_LOAD, t.err_min_load));
         }
-        if !ok(self.connector_rated_w, 50.0, 2000.0) {
+        if !ok(self.connector_rated_w, field::RATED_W) {
             return Err((field::RATED_W, t.err_rated_w));
         }
         Ok(())

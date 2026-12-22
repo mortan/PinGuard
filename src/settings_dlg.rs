@@ -4,13 +4,14 @@
 //! Tab-Navigation, Enter/Esc und DPI-Skalierung ohne Ressourcendatei.
 
 use crate::dlg_theme;
-use crate::i18n::{short, t};
+use crate::dlg_tip::DlgTips;
+use crate::i18n::{self, short, t};
 use crate::model::{field, AlarmCfg, Config, ImbalanceMode, Limits, Metric, CONNECTOR_METRICS, FAULTS, FAULT_COUNT, METRICS, METRIC_COUNT, PSU_METRICS};use crate::settings::parse_num;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 // Fensterstile der Standard-Steuerelemente (Werte aus WinUser.h).
@@ -38,6 +39,10 @@ const ID_ALARM0: i32 = 200; // je Fehlerart 4 Kästchen
 const ID_DEFAULTS: i32 = 300;
 const ID_IMB_MODE: i32 = 310;
 const ID_SHOW0: i32 = 400; // je `Metric` ein Kästchen
+// Nur Kennungen von Tooltips; die Kästchen benutzen dafür ihre eigene.
+const TIP_LIMIT0: i32 = 500; // je Zeile von `LIMIT_ROWS`
+const TIP_FAULT0: i32 = 520; // je Fehlerart (Beschriftung)
+const TIP_COL0: i32 = 540; // Spaltenköpfe der Alarme
 
 /// Breite der linken Spalte (Grenzwerte, Alarme); rechts daneben "Anzeige".
 const LEFT_W: i32 = 262;
@@ -122,6 +127,7 @@ pub(crate) unsafe fn place(dlg: HWND, w: i32, h: i32) {
 struct Ctx {
     cfg: Config,
     font: HFONT,
+    tips: DlgTips,
 }
 
 /// Legt ein Steuerelement an; die Parameter entsprechen `CreateWindowExW`.
@@ -267,8 +273,47 @@ unsafe fn error(dlg: HWND, id: i32, msg: &str) {
     }
 }
 
-unsafe fn init(dlg: HWND, ctx: &Ctx) {
+/// Text eines Tooltips; `off`: das Steuerelement ist gesperrt.
+fn tip_for(id: i32, off: bool) -> Option<String> {
+    let tx = t();
+    let nth = |base: i32, n: usize| usize::try_from(id - base).ok().filter(|i| *i < n);
+    let with = |text: String, why: &str| if off { format!("{text}\n{why}") } else { text };
+    if let Some(i) = nth(TIP_LIMIT0, LIMIT_ROWS.len()) {
+        let (unit, fld) = LIMIT_ROWS[i];
+        let text = tx.limit_tips[i];
+        let Some(f) = fld else { return Some(text.into()) };
+        let (lo, hi) = field::RANGE[f];
+        let range = i18n::tip_range(&short(limit_vals(&Limits::default())[f]), &short(lo), &short(hi), unit);
+        return Some(with(format!("{text}\n{range}"), if f == field::IMB_A { tx.off_amps } else { tx.off_percent }));
+    }
+    if let Some(i) = nth(TIP_FAULT0, FAULT_COUNT) {
+        return Some(tx.fault_tips[i].into());
+    }
+    if let Some(i) = nth(TIP_COL0, tx.col_tips.len()) {
+        return Some(tx.col_tips[i].into());
+    }
+    if let Some(i) = nth(ID_ALARM0, 4 * FAULT_COUNT) {
+        let (fi, ci) = (i / 4, i % 4);
+        return Some(with(format!("{} · {}\n{}", FAULTS[fi].title(), tx.alarm_cols[ci], tx.col_tips[ci]), tx.off_alarm));
+    }
+    if let Some(i) = nth(ID_SHOW0, METRIC_COUNT) {
+        return Some(with(tx.metric_tips[i].into(), tx.off_history));
+    }
+    (id == ID_DEFAULTS).then(|| tx.defaults_tip.into())
+}
+
+unsafe fn tip_text(dlg: HWND, id: i32) -> Option<String> {
+    // Zeile eines Grenzwerts → Eingabefeld, sonst ist es das Kästchen selbst
+    let row = usize::try_from(id - TIP_LIMIT0).ok().and_then(|i| LIMIT_ROWS.get(i));
+    let ctl = row.and_then(|r| r.1).map_or(id, |f| ID_LIMIT0 + f as i32);
+    let off = GetDlgItem(dlg, ctl).is_ok_and(|h| !IsWindowEnabled(h).as_bool());
+    tip_for(id, off)
+}
+
+unsafe fn init(dlg: HWND, ctx: &mut Ctx) {
     let f = ctx.font;
+    let tips = &mut ctx.tips;
+    tips.set_size(DLG_W as i32, DLG_H as i32);
     let tx = t();
     let st = w!("STATIC");
     let bt = w!("BUTTON");
@@ -279,6 +324,7 @@ unsafe fn init(dlg: HWND, ctx: &Ctx) {
     for (i, ((unit, fld), label)) in LIMIT_ROWS.iter().zip(tx.limit_rows).enumerate() {
         let y = 19 + i as i32 * 15;
         ctl(dlg, f, st, label, SS_LEFT, 15, y + 2, 140, 9, -1);
+        tips.add(15, y - 1, LEFT_W - 29, 15, TIP_LIMIT0 + i as i32);
         match fld {
             Some(fi) => {
                 let style = ES_AUTOHSCROLL | WS_TABSTOP.0 | if i == 0 { WS_GROUP.0 } else { 0 };
@@ -303,13 +349,16 @@ unsafe fn init(dlg: HWND, ctx: &Ctx) {
     ctl(dlg, f, bt, tx.grp_alarms, BS_GROUPBOX, 7, gy, LEFT_W - 14, bottom - gy, -1);
     for (ci, name) in tx.alarm_cols.iter().enumerate() {
         ctl(dlg, f, st, name, SS_CENTER, COL_X[ci] - 8, gy + 12, 26, 9, -1);
+        tips.add(COL_X[ci] - 10, gy + 11, 30, 11, TIP_COL0 + ci as i32);
     }
     for (fi, fault) in FAULTS.iter().enumerate() {
         let y = gy + 24 + fi as i32 * 13;
         ctl(dlg, f, st, fault.title(), SS_LEFT, 15, y + 1, 110, 9, -1);
+        tips.add(15, y - 1, 105, 13, TIP_FAULT0 + fi as i32);
         for (ci, &x) in COL_X.iter().enumerate() {
             let id = ID_ALARM0 + (fi * 4 + ci) as i32;
             ctl(dlg, f, bt, "", BS_AUTOCHECKBOX | WS_TABSTOP.0, x, y, 10, 10, id);
+            tips.add(x - 10, y - 1, 30, 13, id);
         }
     }
     ctl(
@@ -344,6 +393,7 @@ unsafe fn init(dlg: HWND, ctx: &Ctx) {
         }
         for m in ms {
             ctl(dlg, f, bt, m.title(), BS_AUTOCHECKBOX | WS_TABSTOP.0, ax + 14, y, 84, 10, ID_SHOW0 + *m as i32);
+            tips.add(ax + 14, y - 1, 84, 13, ID_SHOW0 + *m as i32);
             y += 13;
         }
         y += 5;
@@ -353,6 +403,7 @@ unsafe fn init(dlg: HWND, ctx: &Ctx) {
     // Knöpfe
     let by = DLG_H as i32 - 21;
     ctl(dlg, f, bt, tx.btn_defaults, BS_PUSHBUTTON | WS_TABSTOP.0, 7, by, 60, 14, ID_DEFAULTS);
+    tips.add(7, by, 60, 14, ID_DEFAULTS);
     ctl(dlg, f, bt, "OK", BS_DEFPUSHBUTTON | WS_TABSTOP.0, DLG_W as i32 - 117, by, 52, 14, IDOK.0);
     ctl(dlg, f, bt, tx.btn_cancel, BS_PUSHBUTTON | WS_TABSTOP.0, DLG_W as i32 - 59, by, 52, 14, IDCANCEL.0);
 
@@ -365,6 +416,10 @@ unsafe fn init(dlg: HWND, ctx: &Ctx) {
 unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
     if let Some(r) = dlg_theme::handle(msg, wp, lp) {
         return r;
+    }
+    let ctx = GetWindowLongPtrW(dlg, GWLP_USERDATA) as *mut Ctx;
+    if !ctx.is_null() {
+        (*ctx).tips.handle(dlg, msg, wp, lp);
     }
     match msg {
         WM_INITDIALOG => {
@@ -380,12 +435,11 @@ unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0 // Fokus selbst gesetzt
         }
         WM_COMMAND => {
-            let ctx = &mut *(GetWindowLongPtrW(dlg, GWLP_USERDATA) as *mut Ctx);
             let id = (wp.0 & 0xFFFF) as i32;
             match id {
                 x if x == IDOK.0 => {
                     if let Some(c) = read(dlg) {
-                        ctx.cfg = c;
+                        (*ctx).cfg = c;
                         let _ = EndDialog(dlg, 1);
                     }
                 }
@@ -407,7 +461,7 @@ unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 /// Zeigt den Dialog modal über `owner`. Liefert die neue Konfiguration bei OK.
 pub fn edit(owner: HWND, cfg: Config) -> Option<Config> {
     let tpl = template(t().dlg_title, DLG_W, DLG_H);
-    let mut ctx = Ctx { cfg, font: HFONT::default() };
+    let mut ctx = Ctx { cfg, font: HFONT::default(), tips: DlgTips::new(tip_text) };
     let r = unsafe {
         DialogBoxIndirectParamW(
             GetModuleHandleW(None).map(|m| HINSTANCE(m.0)).unwrap_or_default(),
@@ -423,6 +477,41 @@ pub fn edit(owner: HWND, cfg: Config) -> Option<Config> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{set_lang, Lang};
+
+    /// Jede Stelle hat einen Text, und er passt in das Tooltip-Fenster
+    /// (Puffer 512 Zeichen, keine überlangen Zeilen).
+    #[test]
+    fn tips_complete_and_short() {
+        for l in [Lang::De, Lang::En] {
+            set_lang(l);
+            let ids = (0..LIMIT_ROWS.len() as i32)
+                .map(|i| TIP_LIMIT0 + i)
+                .chain((0..FAULT_COUNT as i32).map(|i| TIP_FAULT0 + i))
+                .chain((0..4).map(|i| TIP_COL0 + i))
+                .chain((0..4 * FAULT_COUNT as i32).map(|i| ID_ALARM0 + i))
+                .chain((0..METRIC_COUNT as i32).map(|i| ID_SHOW0 + i))
+                .chain([ID_DEFAULTS]);
+            for id in ids {
+                for off in [false, true] {
+                    let s = tip_for(id, off).unwrap_or_default();
+                    assert!(!s.is_empty() && s.encode_utf16().count() < 512, "{id}: {s}");
+                    assert!(s.lines().all(|z| z.chars().count() <= 90), "{id}: {s}");
+                }
+            }
+            assert_eq!(tip_for(-1, false), None);
+        }
+    }
+
+    #[test]
+    fn tips_name_range_and_reason() {
+        set_lang(Lang::De);
+        let pct = tip_for(TIP_LIMIT0 + 5, true).unwrap();
+        assert!(pct.contains("Standard 30 %, erlaubt 1 bis 500 %") && pct.contains(t().off_percent), "{pct}");
+        let amps = tip_for(TIP_LIMIT0 + 4, true).unwrap();
+        assert!(amps.contains("Standard 3 A") && amps.contains(t().off_amps), "{amps}");
+        assert!(!tip_for(TIP_LIMIT0 + 4, false).unwrap().contains(t().off_amps));
+    }
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT { left, top, right, bottom }

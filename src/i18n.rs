@@ -207,6 +207,23 @@ pub struct Texts {
     pub fault_titles: [&'static str; FAULT_COUNT],
     pub metric_titles: [&'static str; METRIC_COUNT],
 
+    // Tooltips im Einstellungsdialog (Zeilenumbrüche von Hand, das
+    // Tooltip-Fenster bricht nicht um)
+    /// Reihenfolge wie `limit_rows`
+    pub limit_tips: [&'static str; 8],
+    /// je `Fault`
+    pub fault_tips: [&'static str; FAULT_COUNT],
+    /// Reihenfolge wie `alarm_cols`
+    pub col_tips: [&'static str; 4],
+    /// je `Metric`
+    pub metric_tips: [&'static str; METRIC_COUNT],
+    pub defaults_tip: &'static str,
+    // Warum ein Feld gesperrt ist
+    pub off_amps: &'static str,
+    pub off_percent: &'static str,
+    pub off_alarm: &'static str,
+    pub off_history: &'static str,
+
     // Meldungen von `Limits::validate`
     pub err_warn_range: &'static str,
     pub err_limit_range: &'static str,
@@ -236,6 +253,9 @@ pub struct Texts {
     pub src_modes: [&'static str; 3],
     pub src_mode_notes: [&'static str; 3],
     pub src_rate: &'static str,
+    // Tooltips: Abfragerate, Afterburner ohne PSU-Werte
+    pub src_rate_tip: &'static str,
+    pub src_ab_tip: &'static str,
     pub src_readonly: &'static str,
     pub src_warn: &'static str,
     pub src_later: &'static str,
@@ -348,6 +368,51 @@ static DE: Texts = Texts {
         "Warnlinie (gelb)",
     ],
 
+    limit_tips: [
+        "Ab diesem Strom wird ein Pin gelb.\nBei 600 W gleichmäßig verteilt trägt jeder Pin etwa 8,3 A.\nGelb heißt also: Der Pin trägt mehr als seinen Anteil.",
+        "Ab diesem Strom wird ein Pin rot und der Überstrom-Alarm löst aus.\nDie 12V-2x6-Spezifikation erlaubt 9,2 A je Pin.\nDer Alarm endet erst knapp unter der Grenze (0,3 A), damit er nicht flattert.",
+        "Strom, bei dem ein Pin-Balken voll ist.\nÄndert nur die Darstellung, keine Alarme.",
+        "Prozent: größte Abweichung eines Pins vom Mittelwert.\nWirkt bei jeder Last gleich, ein ausgefallener Pin ergibt immer 100 %.\nAmpere: höchster minus niedrigster Pin.\nKann bei wenig Last selbst einen ausgefallenen Pin übersehen.",
+        "Alarm ab diesem Unterschied zwischen höchstem und niedrigstem Pin.\nDie Anzeige wird ab der halben Grenze gelb.\nDer Alarm endet 10 % unter der Grenze.",
+        "Alarm, wenn ein Pin so weit vom Mittelwert der sechs Pins abweicht.\nDie Anzeige wird ab der halben Grenze gelb.\nDer Alarm endet 10 % unter der Grenze.",
+        "Unter diesem Gesamtstrom des Steckers wird die Schieflast nicht bewertet.\nBei wenig Last ergibt schon Messrauschen große Prozentwerte.",
+        "Bezug für die Kennzahl „Auslastung“: gelb ab 85 %, rot ab 100 %.\nLöst keinen Alarm aus.",
+    ],
+    fault_tips: [
+        "Das Netzteil meldet selbst einen Alarm für Stecker 1.\nDie Grenzwerte oben haben darauf keinen Einfluss.",
+        "Das Netzteil meldet selbst einen Alarm für Stecker 2.\nDie Grenzwerte oben haben darauf keinen Einfluss.",
+        "PinGuard prüft jeden Pin gegen „Pin rot / Überstrom ab“.",
+        "PinGuard prüft, ob sich der Strom ungleich auf die Pins verteilt.\nNur, wenn alle sechs Pins eines Steckers Werte liefern.",
+        "Es kommen keine Netzteil-Daten mehr an.\nZu sehen am Verbindungspunkt im Hauptfenster.",
+    ],
+    col_tips: [
+        "Alarm auswerten und anzeigen.\nOhne Haken gibt es keine Meldung, keinen Ton und keinen Eintrag im Ereignis-Log.",
+        "Bleibt nach dem Ende orange markiert, bis die Statuszeile angeklickt wird.\nSo fällt auch ein kurzer Alarm auf, den man verpasst hat.",
+        "Kurzer Warnton (etwa 1 s), wenn der Alarm auslöst.",
+        "Holt das Fenster nach vorne und lässt es in der Taskleiste blinken.\nDas Spiel oder Programm im Vordergrund behält die Tastatur.",
+    ],
+    metric_tips: [
+        "Leistung über den 12V-2x6-Stecker: Summe der Pin-Ströme × 12-V-Spannung",
+        "Summe aller Pin-Ströme",
+        "Der höchste Pin-Strom und an welchem Pin er fließt",
+        "Wie ungleich sich der Strom auf die Pins verteilt, in der links gewählten Messart",
+        "Steckerleistung in Prozent der Nennleistung je Stecker",
+        "Leistungsaufnahme der ganzen Grafikkarte.\nKommt nur von Afterburner (Sensor „Power“), beim direkten Lesen fehlt sie.",
+        "Gesamte Ausgangsleistung des Netzteils.\nAus der Steckdose kommt etwas mehr (Leistung ÷ Effizienz).",
+        "Vom Netzteil gemeldeter Wirkungsgrad",
+        "Temperatur im Netzteil",
+        "Drehzahl des Netzteillüfters",
+        "Spannung und Strom der Schienen 12 V, 5 V und 3,3 V",
+        "Zeigt die Steckerleistung der letzten 2 Minuten als Kurve.\nSie ersetzt die vier Netzteil-Werte darüber.",
+        "Gestrichelte Linie beim Mittelwert der Pins.\nBei gleichmäßiger Last enden alle Balken nahe daran.",
+        "Gelbe Linie bei „Pin gelb ab“.\nOhne Haken fehlt nur die Linie, die Pins werden trotzdem gelb.",
+    ],
+    defaults_tip: "Setzt Grenzwerte, Alarme und Anzeige zurück.\nGilt erst nach OK.",
+    off_amps: "Gesperrt: gilt nur für die Messart „Ampere“.",
+    off_percent: "Gesperrt: gilt nur für die Messart „Prozent“.",
+    off_alarm: "Gesperrt: Der Alarm ist nicht aktiv.",
+    off_history: "Gesperrt: Der Verlauf nimmt den Platz dieser Werte ein.",
+
     err_warn_range: "Gelb-Grenze muss zwischen 0,1 und 50 A liegen.",
     err_limit_range: "Rot-Grenze muss zwischen 0,1 und 50 A liegen.",
     err_warn_above: "Gelb-Grenze darf nicht über der Rot-Grenze liegen.",
@@ -376,6 +441,8 @@ static DE: Texts = Texts {
         "Wie bisher. PinGuard fragt das Netzteil nie selbst ab.",
     ],
     src_rate: "Abfragen pro Sekunde (direkt):",
+    src_rate_tip: "Wie oft PinGuard das Netzteil selbst abfragt.\nMehr Abfragen zeigen kurze Spitzen eher und kosten etwas mehr CPU-Zeit.\nOhne Wirkung, solange die Werte von Afterburner kommen.",
+    src_ab_tip: "Afterburner läuft, gibt aber keine Netzteil-Werte weiter. In Afterburner unter\nEinstellungen → Überwachung: über „…“ das Plugin PSU.dll anhaken,\ndanach in der Liste die Einträge „PSU …“ anhaken und mit OK bestätigen.",
     src_readonly: "PinGuard liest nur. Einstellungen des Netzteils werden nie verändert.",
     src_warn: "Afterburner fragt das Netzteil gerade ebenfalls ab. Im Test lief beides zugleich störungsfrei. Friert Afterburners Überwachung doch einmal ein, Afterburner neu starten.",
     src_later: "Später änderbar über Rechtsklick → Datenquelle …",
@@ -488,6 +555,51 @@ static EN: Texts = Texts {
         "Warning line (yellow)",
     ],
 
+    limit_tips: [
+        "A pin turns yellow at this current.\nWith 600 W spread evenly, each pin carries about 8.3 A.\nSo yellow means the pin carries more than its share.",
+        "At this current a pin turns red and the overcurrent alarm fires.\nThe 12V-2x6 specification allows 9.2 A per pin.\nThe alarm ends slightly below the limit (0.3 A) so it does not flutter.",
+        "Current at which a pin bar is full.\nOnly changes the display, not the alarms.",
+        "Percent: largest deviation of a pin from the mean.\nWorks the same at any load, a failed pin always gives 100 %.\nAmps: highest minus lowest pin.\nCan miss even a failed pin at low load.",
+        "Alarm at this difference between the highest and the lowest pin.\nThe figure turns yellow at half the limit.\nThe alarm ends 10 % below the limit.",
+        "Alarm when a pin deviates this far from the mean of the six pins.\nThe figure turns yellow at half the limit.\nThe alarm ends 10 % below the limit.",
+        "Below this total connector current, imbalance is not evaluated.\nAt low load, measurement noise alone gives large percentages.",
+        "Reference for the “Load” figure: yellow at 85 %, red at 100 %.\nDoes not raise an alarm.",
+    ],
+    fault_tips: [
+        "The PSU itself reports an alarm for connector 1.\nThe limits above do not affect it.",
+        "The PSU itself reports an alarm for connector 2.\nThe limits above do not affect it.",
+        "PinGuard checks every pin against “Pin red / overcurrent at”.",
+        "PinGuard checks whether the current is spread unevenly over the pins.\nOnly while all six pins of a connector deliver values.",
+        "No PSU data is arriving any more.\nShown by the connection dot in the main window.",
+    ],
+    col_tips: [
+        "Evaluate and show the alarm.\nWhen off, there is no notice, no sound and no entry in the event log.",
+        "Stays marked orange after it ended, until the status line is clicked.\nThis way you also notice a short alarm you missed.",
+        "Short warning beep (about 1 s) when the alarm fires.",
+        "Brings the window to the front and flashes it in the taskbar.\nThe game or program in use keeps the keyboard.",
+    ],
+    metric_tips: [
+        "Power through the 12V-2x6 connector: sum of pin currents × 12 V voltage",
+        "Sum of all pin currents",
+        "The highest pin current and the pin that carries it",
+        "How unevenly the current is spread over the pins, measured as chosen on the left",
+        "Connector power in percent of the rated power per connector",
+        "Power draw of the whole graphics card.\nOnly comes from Afterburner (sensor “Power”), not available when reading directly.",
+        "Total output power of the PSU.\nThe draw from the wall is somewhat higher (power ÷ efficiency).",
+        "Efficiency reported by the PSU",
+        "Temperature inside the PSU",
+        "PSU fan speed",
+        "Voltage and current of the 12 V, 5 V and 3.3 V rails",
+        "Shows connector power over the last 2 minutes as a chart.\nIt replaces the four PSU values above.",
+        "Dashed line at the mean of the pins.\nWith an even load all bars end close to it.",
+        "Yellow line at “Pin yellow at”.\nWhen off, only the line is gone; pins still turn yellow.",
+    ],
+    defaults_tip: "Resets limits, alarms and display.\nOnly takes effect with OK.",
+    off_amps: "Locked: only applies when measuring in amps.",
+    off_percent: "Locked: only applies when measuring in percent.",
+    off_alarm: "Locked: the alarm is not on.",
+    off_history: "Locked: the history takes the place of these values.",
+
     err_warn_range: "Yellow limit must be between 0.1 and 50 A.",
     err_limit_range: "Red limit must be between 0.1 and 50 A.",
     err_warn_above: "Yellow limit must not be above the red limit.",
@@ -516,6 +628,8 @@ static EN: Texts = Texts {
         "As before. PinGuard never queries the PSU itself.",
     ],
     src_rate: "Queries per second (direct):",
+    src_rate_tip: "How often PinGuard queries the PSU itself.\nMore queries catch short peaks better and take slightly more CPU time.\nNo effect while the values come from Afterburner.",
+    src_ab_tip: "Afterburner is running but passes on no PSU values. In Afterburner under\nSettings → Monitoring: tick the plugin PSU.dll via “…”,\nthen tick the “PSU …” entries in the list and confirm with OK.",
     src_readonly: "PinGuard only reads. PSU settings are never changed.",
     src_warn: "Afterburner is querying the PSU as well right now. Both at once ran without trouble in testing. If Afterburner's monitoring ever freezes, restart Afterburner.",
     src_later: "Change it later via right-click → Data source …",
@@ -759,6 +873,11 @@ pub fn tip_rail(volts: &str) -> String {
     pick(format!("{volts}-V-Schiene des Netzteils: Spannung · Strom"), format!("{volts} V rail of the PSU: voltage · current"))
 }
 
+/// Zeile unter dem Tooltip eines Grenzwerts; Zahlen fertig formatiert.
+pub fn tip_range(default: &str, lo: &str, hi: &str, unit: &str) -> String {
+    pick(format!("Standard {default} {unit}, erlaubt {lo} bis {hi} {unit}"), format!("Default {default} {unit}, allowed {lo} to {hi} {unit}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -805,7 +924,7 @@ mod tests {
         assert_eq!(not_running("Afterburner"), "Afterburner not running");
         assert_eq!(not_responding("Afterburner"), "Afterburner not responding");
         // Englische Tabelle ohne Umlaute/ß (Hinweis auf vergessene Übersetzung)
-        let all = [EN.chips.as_slice(), EN.limit_rows.as_slice(), EN.fault_titles.as_slice(), EN.metric_titles.as_slice(), EN.trips.as_slice(), EN.src_modes.as_slice(), EN.src_mode_notes.as_slice(), EN.src_ab_states.as_slice(), &[EN.src_warn, EN.src_checks, EN.src_searching, EN.no_device, EN.check_usb]].concat();
+        let all = [EN.chips.as_slice(), EN.limit_rows.as_slice(), EN.fault_titles.as_slice(), EN.metric_titles.as_slice(), EN.trips.as_slice(), EN.src_modes.as_slice(), EN.src_mode_notes.as_slice(), EN.src_ab_states.as_slice(), EN.limit_tips.as_slice(), EN.fault_tips.as_slice(), EN.col_tips.as_slice(), EN.metric_tips.as_slice(), &[EN.defaults_tip, EN.off_amps, EN.off_percent, EN.off_alarm, EN.off_history, EN.src_rate_tip, EN.src_ab_tip, EN.src_warn, EN.src_checks, EN.src_searching, EN.no_device, EN.check_usb]].concat();
         assert!(all.iter().all(|s| !s.contains(['ä', 'ö', 'ü', 'Ä', 'Ö', 'Ü', 'ß'])));
     }
 }

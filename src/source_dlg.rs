@@ -4,6 +4,7 @@
 //! Steuerelemente in `WM_INITDIALOG`).
 
 use crate::dlg_theme;
+use crate::dlg_tip::DlgTips;
 use crate::i18n::t;
 use crate::settings_dlg::{ctl, get_check, place, set_check, template, wide, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, SS_LEFT};
 use crate::source::{hid, mahm::MahmSource, PsuSource, Reading, SourceMode, SOURCE_MODES};
@@ -19,6 +20,7 @@ const ID_MODE0: i32 = 100; // drei Auswahlknöpfe in der Reihenfolge von `SOURCE
 const ID_RATE: i32 = 110;
 const ID_WARN: i32 = 111;
 const ID_RETRY: i32 = 112;
+const TIP_AB: i32 = 120; // nur Tooltip
 
 const DLG_W: i16 = 280;
 /// Ergebnis von `EndDialog`
@@ -67,6 +69,15 @@ struct Ctx {
     found: Found,
     mode: SourceMode,
     rate: u8,
+    tips: DlgTips,
+}
+
+unsafe fn tip_text(_dlg: HWND, id: i32) -> Option<String> {
+    match id {
+        ID_RATE => Some(t().src_rate_tip.into()),
+        TIP_AB => Some(t().src_ab_tip.into()),
+        _ => None,
+    }
 }
 
 unsafe fn selected_mode(dlg: HWND) -> SourceMode {
@@ -82,7 +93,7 @@ unsafe fn update_warning(dlg: HWND, found: &Found) {
 }
 
 /// Legt die Steuerelemente an und liefert die Höhe (Dialogeinheiten).
-unsafe fn init(dlg: HWND, f: HFONT, ctx: &Ctx) -> i32 {
+unsafe fn init(dlg: HWND, f: HFONT, ctx: &mut Ctx) -> i32 {
     let tx = t();
     let st = w!("STATIC");
     let bt = w!("BUTTON");
@@ -98,6 +109,9 @@ unsafe fn init(dlg: HWND, f: HFONT, ctx: &Ctx) -> i32 {
         ctl(dlg, f, st, label, SS_LEFT, 7, y, 70, 9, -1);
         ctl(dlg, f, st, state, SS_LEFT, 80, y, inner - 73, 9, -1);
         y += 12;
+    }
+    if ctx.found.ab == 1 {
+        ctx.tips.add(7, y - 13, inner, 12, TIP_AB);
     }
     y += 5;
 
@@ -127,6 +141,7 @@ unsafe fn init(dlg: HWND, f: HFONT, ctx: &Ctx) -> i32 {
 
     if ctx.kind == Kind::Edit {
         ctl(dlg, f, st, tx.src_rate, SS_LEFT | WS_GROUP.0, 7, y + 2, 130, 9, -1);
+        ctx.tips.add(7, y, 169, 14, ID_RATE);
         // Höhe inkl. aufgeklappter Liste
         let cb = ctl(dlg, f, w!("COMBOBOX"), "", CBS_DROPDOWNLIST | WS_TABSTOP.0, 140, y, 36, 60, ID_RATE);
         for r in hid::RATES {
@@ -168,12 +183,17 @@ unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     if let Some(r) = dlg_theme::handle(msg, wp, lp) {
         return r;
     }
+    let ctx = GetWindowLongPtrW(dlg, GWLP_USERDATA) as *mut Ctx;
+    if !ctx.is_null() {
+        (*ctx).tips.handle(dlg, msg, wp, lp);
+    }
     match msg {
         WM_INITDIALOG => {
-            let ctx = &*(lp.0 as *const Ctx);
+            let ctx = &mut *(lp.0 as *mut Ctx);
             SetWindowLongPtrW(dlg, GWLP_USERDATA, lp.0);
             let font = HFONT(SendMessageW(dlg, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as _);
             let h = init(dlg, font, ctx);
+            ctx.tips.set_size(DLG_W as i32, h);
             fit(dlg, h);
             dlg_theme::apply(dlg);
             1 // Fokus auf das erste Element mit Tabstopp
@@ -222,7 +242,7 @@ unsafe fn run(owner: HWND, ctx: &mut Ctx) -> isize {
 
 /// Dialog aus dem Menü. Liefert Quelle und Rate bei OK.
 pub fn edit(owner: HWND, mode: SourceMode, rate: u8, mahm_name: &str) -> Option<(SourceMode, u8)> {
-    let mut ctx = Ctx { kind: Kind::Edit, found: Found::detect(mahm_name), mode, rate };
+    let mut ctx = Ctx { kind: Kind::Edit, found: Found::detect(mahm_name), mode, rate, tips: DlgTips::new(tip_text) };
     (unsafe { run(owner, &mut ctx) } == R_OK).then_some((ctx.mode, ctx.rate))
 }
 
@@ -232,7 +252,7 @@ pub fn welcome(owner: HWND, mahm_name: &str) -> SourceMode {
     loop {
         let found = Found::detect(mahm_name);
         let kind = if found.nothing() { Kind::NotFound } else { Kind::Welcome };
-        let mut ctx = Ctx { kind, found, mode: SourceMode::Auto, rate: hid::DEFAULT_RATE };
+        let mut ctx = Ctx { kind, found, mode: SourceMode::Auto, rate: hid::DEFAULT_RATE, tips: DlgTips::new(tip_text) };
         match unsafe { run(owner, &mut ctx) } {
             R_RETRY => continue,
             R_OK => return ctx.mode,

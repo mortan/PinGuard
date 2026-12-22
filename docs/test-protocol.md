@@ -92,6 +92,7 @@ Rules:
 | C8 | Minimized: nothing drawn, alarms still react | Manual 3.2 |
 | C9 | Minimal view, both languages | Tests `minimal_view`, `hints_english`, `english_labels_fit`; Manual 3.9 |
 | C10 | Skins: every skin in full and minimal view, one and two connectors, both languages; switching keeps the window scale | Tests `layouts_stay_inside_the_window`, `regions_and_hints`, `window_buttons_inside_the_outline`, `texts_fit`, `roundtrip`; Manual 3.10 |
+| C11 | Tooltips in the dialogs | Tests `tips_complete_and_short`, `tips_name_range_and_reason`, `areas_scale_with_the_dialog`; Manual 3.11 |
 
 ### D. Environment
 
@@ -181,6 +182,7 @@ With the simulator running. Settings are changed in right-click → *Limits and 
 | 3.8 | B4 | Set *Imbalance measured as* to amps. Play `imbalance`, then `dead-pin`. | `imbalance` raises no alarm (2.4 A difference), `dead-pin` does (9 A). | ☐ |
 | 3.9 | C9 | Press **M** for the minimal view, play `multi`. Switch the language and play it again. | Status field shows the first alarm and "+2"; all texts fit in both languages. | ☐ |
 | 3.10 | C10 | Press **S** to go through all skins while `ok`, `multi`, `dual` and `missing-pin` play; in each skin also press **M**. Hover the top right corner, click a latched status field, minimize, switch the skin from the tray menu and restore. | Every skin shows the same values and alarms as the classic one; frame red while an alarm is active, orange while latched; window buttons appear inside the window; the click clears the latch; the window keeps its scale and comes back in the shape of the new skin. | ☐ |
+| 3.11 | C11 | In *Limits and alarms …* hover the limit rows, alarm names, column heads, check boxes, display options and *Defaults*, also greyed-out ones; click while a tooltip shows; move the mouse out of the dialog. In *Data source …* hover the query rate and, while Afterburner runs without PSU values, its status line. Both languages. | Tooltip after about half a second, at once when moving on to the next area; greyed-out fields name the reason; it disappears on a click and when leaving the dialog; no text is cut off. | ☐ |
 
 ## 4. Real Afterburner and PSU
 

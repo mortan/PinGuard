@@ -16,6 +16,9 @@ All notable changes to PinGuard. The format follows
   overcurrent, imbalance, above 18 A).
 - A one-time dialog at the first start shows what was found and asks for the data source.
 - Command line option `--source auto|hid|mahm`; event log causes `nodevice` and `noanswer`.
+- Tooltips in the settings dialog explain every limit, alarm and display option, with default,
+  allowed range and the reason a field is greyed out. The data source dialog explains the query
+  rate and what to do when Afterburner delivers no PSU values.
 
 ### Changed
 

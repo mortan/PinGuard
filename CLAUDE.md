@@ -102,6 +102,7 @@ src/
                    check boxes, radio buttons, group frames and the drop-down field;
                    dark context menu (two undocumented uxtheme ordinals, light menu if missing)
   tip.rs           custom tooltip popup
+  dlg_tip.rs       tooltips in the dialogs: areas in dialog units, mouse tracking via WM_SETCURSOR
   tray.rs          tray icon (icons generated at runtime)
   events.rs        event log events.csv
   autostart.rs     HKCU\...\Run entry
