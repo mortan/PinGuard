@@ -180,13 +180,15 @@ Test vectors from raw words: 6.5625 A = 105 × 2⁻⁴ → `0xE069`; 12.078 V = 
 - Afterburner only reads `C1` with `SoftwareAlarm = 0` in `PSU.cfg` (user's setting: 0).
   With `1`, the plugin computes the alarm itself (`MaxCurrent` / `CurrentDif`).
 
-### 5.6 Safety rule: whitelist [binding]
+### 5.6 Safety rule: whitelist
 
 Reads and writes differ in the type byte. There are no feature reports. Therefore:
 
-- Hard-compiled whitelist, **no generic send API**:
-  `[0xFA, 0x51]` and `[0x51, r]` with `r ∈ {0xE0, 0xC1, 0xE1, 0xD0, 0xD1, 0x10, 0x11, 0x12, 0x13, 0x42}`.
-  `0x20` was in the list from the analysis and is removed: the Ai1300TS does not answer it (6.1).
+- Hard-compiled whitelist, **no generic send API**.
+- **Product (binding):** `FA 51`, `51 E0`, `51 C1`. Nothing else.
+- **Measurement tool `examples/hid_probe.rs` only:** in addition `51 r` with
+  `r ∈ {0xE1, 0xD0, 0xD1, 0x10, 0x11, 0x12, 0x13, 0x42}`.
+- `0x20` was in the list from the analysis and is removed: the Ai1300TS does not answer it (6.1).
 - All other bytes of the report are 0.
 - Only registers that Afterburner or MSI Center read themselves. Whether a read command on
   an unknown register has side effects cannot be verified.
@@ -329,16 +331,19 @@ ID; the offsets below are converted to the hidapi view used elsewhere in this fi
 - **Mapping:** LINEAR11 → `PsuSnapshot` per table 5.3. `GPU_W` is not available via HID;
   if needed, keep taking it from MAHM or drop it.
 - **Source selection** (decided 2026-12-22): three modes, INI key `source`, flag `--source`.
-  - `auto` (default): **Afterburner first.** Use MAHM while it delivers PSU values, otherwise
-    read the PSU directly. Two programs never poll at the same time unless the user chose it.
+  - `auto` (default): **Afterburner first.** Use MAHM while it delivers all six pins of every
+    connector it reports, otherwise read the PSU directly. Two programs poll at the same time only if the
+    user chose it or if Afterburner publishes just part of the pins; if direct reading fails then,
+    Afterburner's partial values are shown.
     The fallback happens in the same query (no gap, nothing latched); the way back only after
     Afterburner has delivered for 5 s. Latched alarms and peaks survive a switch.
   - `hid`: always direct. If MAHM delivers PSU values at the same time, the source dialog
     shows a warning about the blocking read in Afterburner (6.1).
   - `mahm`: Afterburner only, as in v1; nothing is ever sent to the PSU.
-  - One more option: `hid_rate` = 1, 2 (default) or 5 queries per second; the window still
-    redraws at most four times per second.
-- **UI:** a menu entry "Data source …" below "Limits and alarms …" opens a small second
+  - One more option: `hid_rate` = 1, 2 (default) or 5 queries per second; the timer runs
+    every 250 ms, at 5 queries per second every 200 ms, so the window redraws at most four or five
+    times per second.
+- **UI:** a menu entry "Data source …" below "Settings …" opens a small second
   dialog: found/not found for PSU and Afterburner, the three modes as radio buttons, the
   rate, the read-only note. No submenu, because status and warning need room.
 - **First start:** a new installation (no INI) gets a one-time welcome dialog with what was
@@ -347,11 +352,23 @@ ID; the offsets below are converted to the hidapi view used elsewhere in this fi
   (INI without `source`) shows no dialog, since `auto` behaves as before for Afterburner users.
 - **Display:** the tooltip of the connection dot names the active source (`name()`); with the
   direct source the tooltip of a PSU alarm names the trip reason.
+- **Firmware protection** (not implemented, see 7.1): check the handshake string and PID. With an
+  unknown version keep reading, but show "untested firmware" in the UI.
+- **Cargo features:** `Win32_Devices_HumanInterfaceDevice`,
+  `Win32_Devices_DeviceAndDriverInstallation`, `Win32_Storage_FileSystem`, `Win32_System_IO`.
+  No additional crates.
+- **Tests:** LINEAR11 (test vectors), parsing of the E0/C1 fixture blocks, whitelist test,
+  echo check.
+- **Measure resources again after integration** (target unchanged: < 15 MB WS, ≈ 0 % CPU,
+  0 GPU; result in 7.1). With a higher polling rate, only track peaks and redraw at 2–4 Hz (not
+  implemented, every new reading is drawn).
 
 ### 7.1 Implemented, and what differs from the design above
 
-- **Whitelist in the product is smaller than 5.6:** only the handshake, `E0` and `C1`. The other
-  registers of 5.6 are used by `examples/hid_probe.rs` only.
+- **Whitelist in the product (5.6):** only the handshake, `E0` and `C1`. The other registers of 5.6
+  are used by `examples/hid_probe.rs` only.
+- **Alarm status:** unknown until `C1` has been read. After three failed reads in a row it is unknown
+  again and retried only every 2 s; it is forgotten when the connection is dropped.
 - **Timeouts:** mutex 30 ms, write 50 ms, read 60 ms (the query runs in the window thread; the
   PSU answers in 2 to 3 ms). Two missed queries keep the last values, the third reports
   "PSU not answering" and reopens the device after 2 s.
@@ -363,15 +380,6 @@ ID; the offsets below are converted to the hidapi view used elsewhere in this fi
   private, 0.05 % CPU, 4 threads at 2 queries per second). **Not checked:** the "Data source"
   dialog on screen, the automatic fallback with the real Afterburner stopped, a tripped alarm
   with its reason, standby, unplugging the cable.
-- **Firmware protection:** check the handshake string and PID. With an unknown version keep
-  reading, but show "untested firmware" in the UI.
-- **Cargo features:** `Win32_Devices_HumanInterfaceDevice`,
-  `Win32_Devices_DeviceAndDriverInstallation`, `Win32_Storage_FileSystem`, `Win32_System_IO`.
-  No additional crates.
-- **Tests:** LINEAR11 (test vectors), parsing of the E0/C1 fixture blocks, whitelist test,
-  echo check.
-- **Measure resources again after integration** (target unchanged: < 15 MB WS, ≈ 0 % CPU,
-  0 GPU). With a higher polling rate, only track peaks and redraw at 2–4 Hz.
 
 ## 8. Optional: `HwinfoSource` (`src/source/hwinfo.rs`)
 

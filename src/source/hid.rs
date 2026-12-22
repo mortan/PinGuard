@@ -69,16 +69,19 @@ pub fn parse_ocp(f: &Frame) -> [u8; CONNECTORS] {
 }
 
 /// Messblock (`REG_ALL`) und Abschaltstatus als Snapshot. Die GPU-Leistung
-/// kennt das Netzteil nicht; sie bleibt leer.
-pub fn decode(all: &Frame, trip: [u8; CONNECTORS]) -> PsuSnapshot {
+/// kennt das Netzteil nicht; sie bleibt leer. `trip = None`: der Status ist
+/// unbekannt, die Alarmwerte bleiben leer (nicht „kein Alarm“).
+pub fn decode(all: &Frame, trip: Option<[u8; CONNECTORS]>) -> PsuSnapshot {
     let mut s = PsuSnapshot::default();
     for p in 0..CONNECTORS * PINS {
         s.vals[idx::PIN0 + p] = Some(word(all, 3 + p));
     }
-    for (c, t) in trip.iter().enumerate() {
-        s.vals[idx::ALARM0 + c] = Some(if *t != 0 { 1.0 } else { 0.0 });
+    if let Some(trip) = trip {
+        for (c, t) in trip.iter().enumerate() {
+            s.vals[idx::ALARM0 + c] = Some(if *t != 0 { 1.0 } else { 0.0 });
+        }
+        s.trip = trip;
     }
-    s.trip = trip;
     for (i, w) in [(idx::A12, 0), (idx::A5, 1), (idx::A33, 2), (idx::PSU_W, 15), (idx::EFF, 16), (idx::TEMP, 17), (idx::FAN, 18), (idx::V12, 19), (idx::V5, 20), (idx::V33, 21)] {
         s.vals[i] = Some(word(all, w));
     }
@@ -117,7 +120,14 @@ pub struct HidSource<B: Bus = WinBus> {
     next_open: u64,
     last: Reading,
     misses: u8,
-    trip: [u8; CONNECTORS],
+    /// Zuletzt gelesener Abschaltstatus; `None`, solange er noch nie oder
+    /// zu lange nicht gelesen wurde.
+    trip: Option<[u8; CONNECTORS]>,
+    /// Statusabfragen in Folge ohne Antwort
+    trip_misses: u8,
+    /// Antwortet der Status dauerhaft nicht: nächster Versuch erst dann
+    /// (jede vergebliche Abfrage blockiert den Fenster-Thread bis `READ_MS`).
+    trip_retry: u64,
 }
 
 /// Abfragen pro Sekunde, die die Einstellung zulässt.
@@ -133,7 +143,7 @@ impl HidSource<WinBus> {
 impl<B: Bus> HidSource<B> {
     pub fn with_bus(bus: B, rate: u8) -> Self {
         let rate = if RATES.contains(&rate) { rate } else { DEFAULT_RATE };
-        HidSource { bus, open: false, interval_ms: 1000 / rate as u64, next_due: 0, next_open: 0, last: Reading::NoDevice, misses: 0, trip: [0; CONNECTORS] }
+        HidSource { bus, open: false, interval_ms: 1000 / rate as u64, next_due: 0, next_open: 0, last: Reading::NoDevice, misses: 0, trip: None, trip_misses: 0, trip_retry: 0 }
     }
 
     /// Abfrage zur Zeit `now` (ms, monoton). Zwischen zwei fälligen Abfragen
@@ -166,11 +176,33 @@ impl<B: Bus> HidSource<B> {
             Err(f) => return self.failed(now, f),
         };
         self.misses = 0;
-        // Fällt nur der Status aus, gilt der zuletzt gelesene weiter.
-        if let Ok(f) = self.bus.exchange(Cmd::Read(REG_OCP)) {
-            self.trip = parse_ocp(&f);
+        // Fällt nur der Status aus, gilt der zuletzt gelesene noch ein paar
+        // Abfragen weiter; danach ist er unbekannt (kein „kein Alarm“ aus
+        // einem alten Stand) und wird nur noch alle `REOPEN_MS` versucht.
+        if now >= self.trip_retry {
+            match self.bus.exchange(Cmd::Read(REG_OCP)) {
+                Ok(f) => {
+                    self.trip = Some(parse_ocp(&f));
+                    self.trip_misses = 0;
+                }
+                Err(_) => {
+                    self.trip_misses = self.trip_misses.saturating_add(1);
+                    if self.trip_misses >= MISS_LIMIT {
+                        self.trip = None;
+                        self.trip_retry = now + REOPEN_MS;
+                    }
+                }
+            }
         }
         Reading::Data(decode(&all, self.trip))
+    }
+
+    /// Abschaltstatus vergessen (Verbindung getrennt): der nächste Stand
+    /// darf keinen alten Alarm wieder aufleben lassen.
+    fn forget_trip(&mut self) {
+        self.trip = None;
+        self.trip_misses = 0;
+        self.trip_retry = 0;
     }
 
     fn failed(&mut self, now: u64, f: Fail) -> Reading {
@@ -192,6 +224,7 @@ impl<B: Bus> HidSource<B> {
         self.bus.close();
         self.open = false;
         self.next_open = now + REOPEN_MS;
+        self.forget_trip();
         r
     }
 
@@ -202,6 +235,7 @@ impl<B: Bus> HidSource<B> {
         self.next_due = 0;
         self.next_open = 0;
         self.last = Reading::NoDevice;
+        self.forget_trip();
     }
 }
 
@@ -458,7 +492,7 @@ mod tests {
     /// Aufgezeichneter Messblock des Ai1300TS (320 W, Stecker 2 unbenutzt).
     #[test]
     fn decodes_recorded_block() {
-        let s = decode(E0_LOAD, parse_ocp(C1_NORMAL));
+        let s = decode(E0_LOAD, Some(parse_ocp(C1_NORMAL)));
         assert_eq!(s.pin(0, 0), Some(2.4375));
         assert_eq!(s.pin(0, 5), Some(2.4375));
         assert_eq!(s.pin(1, 0), Some(0.0));
@@ -482,7 +516,7 @@ mod tests {
         f[2] = 2;
         f[23] = 3;
         assert_eq!(parse_ocp(&f), [2, 3]);
-        let s = decode(E0_LOAD, parse_ocp(&f));
+        let s = decode(E0_LOAD, Some(parse_ocp(&f)));
         assert_eq!((s.alarm(0), s.alarm(1)), (Some(true), Some(true)));
         assert_eq!(s.trip, [2, 3]);
     }
@@ -618,6 +652,44 @@ mod tests {
         src.bus.script = VecDeque::from([Ok(()), Err(Fail::Quiet)]);
         assert_eq!(data(src.poll_at(500)).trip, [1, 0]);
         assert_eq!(data(src.poll_at(1000)).trip, [0, 0]);
+    }
+
+    /// Antwortet der Status nie, steht kein „kein Alarm“ da, sondern gar
+    /// kein Alarmwert; und er wird nur noch selten versucht.
+    #[test]
+    fn unread_status_is_unknown_not_ok() {
+        let mut src = HidSource::with_bus(Fake::new(), 2);
+        // Handshake und Messblock kommen, der Status nie
+        src.bus.script = VecDeque::from([Ok(()), Ok(()), Err(Fail::Quiet)]);
+        let s = data(src.poll_at(0));
+        assert_eq!((s.alarm(0), s.alarm(1)), (None, None));
+        assert!(s.pins_complete());
+        // ein gelesener Status gilt zwei Ausfälle lang weiter, dann nicht mehr
+        assert_eq!(data(src.poll_at(500)).alarm(0), Some(false));
+        for t in [1000, 1500] {
+            src.bus.script = VecDeque::from([Ok(()), Err(Fail::Quiet)]);
+            assert_eq!(data(src.poll_at(t)).alarm(0), Some(false));
+        }
+        src.bus.script = VecDeque::from([Ok(()), Err(Fail::Quiet)]);
+        assert_eq!(data(src.poll_at(2000)).alarm(0), None);
+        // Pause: bis dahin wird der Status nicht abgefragt
+        let n = src.bus.sent.len();
+        assert_eq!(data(src.poll_at(2500)).alarm(0), None);
+        assert_eq!(src.bus.sent[n..], [Cmd::Read(REG_ALL)]);
+        assert_eq!(data(src.poll_at(4000)).alarm(0), Some(false));
+    }
+
+    /// Ein alter Abschaltstatus überlebt das Trennen nicht.
+    #[test]
+    fn status_is_forgotten_with_the_link() {
+        let mut src = HidSource::with_bus(Fake::new(), 2);
+        src.bus.ocp[2] = 1;
+        assert_eq!(data(src.poll_at(0)).alarm(0), Some(true));
+        src.suspend();
+        src.bus.ocp[2] = 0;
+        // Handshake und Messblock kommen, der Status fällt aus
+        src.bus.script = VecDeque::from([Ok(()), Ok(()), Err(Fail::Quiet)]);
+        assert_eq!(data(src.poll_at(10)).alarm(0), None);
     }
 
     #[test]

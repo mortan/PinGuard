@@ -513,7 +513,7 @@ mod tests {
         assert!(h[3..].iter().all(|&b| b == 0));
         // Schreiben (0x50) und Speichern (0xF1) sind nicht darstellbar.
         assert!(!READ_REGS.contains(&0xF1) && !READ_REGS.contains(&0xC0));
-        assert!(TYPE_READ != 0x50 && TYPE_HANDSHAKE != 0x50);
+        const { assert!(TYPE_READ != 0x50 && TYPE_HANDSHAKE != 0x50) };
     }
 
     #[test]

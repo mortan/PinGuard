@@ -119,6 +119,13 @@ fn data<'a>(v: &View<'a>) -> Data<'a> {
     Data { snap, stats, vis, nvis, sel }
 }
 
+impl Data<'_> {
+    /// Farbe eines Pins (siehe `pin_color`); ohne Werte grün.
+    fn pin_color(&self, lim: &Limits, c: usize, pin: usize) -> u32 {
+        self.stats.map_or(GREEN, |st| pin_color(lim, &st[c], pin))
+    }
+}
+
 // ---------------------------------------------------------------- Layout
 
 /// Anordnung der Pins.
@@ -654,12 +661,14 @@ impl Painter<'_> {
 pub(super) fn draw(p: &Painter, v: &View) {
     let d = data(v);
     let l = layout(v, d.nvis);
-    // Der Rahmen zeigt den Gesamtzustand: rot = Alarm aktiv, orange =
-    // gehalten, sonst unauffällig.
+    // Der Rahmen zeigt den Gesamtzustand: rot = elektrischer Alarm aktiv,
+    // orange = Alarm gehalten oder nur die Verbindung fehlt, sonst
+    // unauffällig. Rot bleibt den Alarmen am Stecker vorbehalten: ein noch
+    // nicht gestartetes Afterburner ist kein Überstrom.
     let (active, latched) = min_state(v);
-    let edge = if !active.is_empty() {
+    let edge = if active.iter().any(|f| *f != Fault::NoData) {
         RED
-    } else if !latched.is_empty() {
+    } else if !active.is_empty() || !latched.is_empty() {
         AMBER
     } else {
         EDGE
@@ -719,12 +728,12 @@ fn header(p: &Painter, v: &View, d: &Data, x: f32, link: Option<(f32, f32)>, tit
     let mut x = x;
     if let Some((cx, cy)) = link {
         let st = v.monitor.fault(Fault::NoData);
-        // Grün = Daten kommen, rot = Ausfall, orange Ring = war
+        // Grün = Daten kommen, orange gefüllt = Ausfall, orange Ring = war
         // unterbrochen (gehalten), blass = Alarm abgeschaltet.
         if !v.config.alarm(Fault::NoData).enabled {
             p.dot(cx, cy, 2.2, FAINT);
         } else if st.active {
-            p.dot(cx, cy, 3.0, RED);
+            p.dot(cx, cy, 3.0, AMBER);
         } else if st.latched {
             p.dot(cx, cy, 3.2, AMBER);
             p.dot(cx, cy, 1.9, BG2);
@@ -781,7 +790,7 @@ fn vbars(p: &Painter, v: &View, d: &Data, bars: R, gap: f32, s: VStyle) {
             if let Some(a) = val(c, pin) {
                 let y = y_of(a);
                 if bars.bottom - y > 0.3 {
-                    p.fill(rect(x, y, x + bw, bars.bottom), level_color(lim, a), 1.0);
+                    p.fill(rect(x, y, x + bw, bars.bottom), d.pin_color(lim, c, pin), 1.0);
                 }
             }
         }
@@ -845,7 +854,7 @@ fn vbars(p: &Painter, v: &View, d: &Data, bars: R, gap: f32, s: VStyle) {
                 match val(c, pin) {
                     Some(a) => {
                         let font = if compact { SF::Narrow } else if small { SF::Tiny } else { SF::Pin };
-                        p.st(&fixed(a, if small { 1 } else { 2 }), font, r, Align::Center, level_color(lim, a))
+                        p.st(&fixed(a, if small { 1 } else { 2 }), font, r, Align::Center, d.pin_color(lim, c, pin))
                     }
                     None => p.st("–", SF::Tiny, r, Align::Center, DIM2),
                 }
@@ -898,7 +907,7 @@ fn hwires(p: &Painter, v: &View, d: &Data, area: R, edge: u32) {
             let inner = rect(cell.left + 0.8, cell.top + 0.8, cell.right - 0.8, cell.bottom - 0.8);
             match val(c, pin) {
                 Some(a) => {
-                    let col = level_color(lim, a);
+                    let col = d.pin_color(lim, c, pin);
                     let x = wl + frac(a) * (wr - wl);
                     if x - wl > 1.0 {
                         p.fill_round(rect(wl, y - 2.0, x, y + 2.0), 2.0, col, 1.0);
@@ -938,7 +947,7 @@ fn hwires(p: &Painter, v: &View, d: &Data, area: R, edge: u32) {
             p.st(&format!("{}", pin + 1), SF::Lbl, rect(left, y - 7.0, wl - 4.0, y + 7.0), Align::Right, DIM2);
             let r = rect(cl, y - ch, cr, y + ch);
             match val(c, pin) {
-                Some(a) => p.st(&fixed(a, if n == 2 { 1 } else { 2 }), if n == 2 { SF::Tiny } else { SF::Pin }, r, Align::Center, level_color(lim, a)),
+                Some(a) => p.st(&fixed(a, if n == 2 { 1 } else { 2 }), if n == 2 { SF::Tiny } else { SF::Pin }, r, Align::Center, d.pin_color(lim, c, pin)),
                 None => p.st("–", SF::Tiny, r, Align::Center, DIM2),
             }
         }
@@ -1035,9 +1044,9 @@ fn radar(p: &Painter, v: &View, d: &Data, cx: f32, cy: f32, r: f32) {
             let m = ax(pin, r * frac(st.pins[pin]));
             if g == 1 {
                 p.dot(m.X, m.Y, 2.8, SOFT);
-                p.dot(m.X, m.Y, 1.8, level_color(lim, st.pins[pin]));
+                p.dot(m.X, m.Y, 1.8, pin_color(lim, &st, pin));
             } else {
-                p.dot(m.X, m.Y, 2.4, level_color(lim, st.pins[pin]));
+                p.dot(m.X, m.Y, 2.4, pin_color(lim, &st, pin));
             }
         }
     }
@@ -1052,7 +1061,7 @@ fn radar(p: &Painter, v: &View, d: &Data, cx: f32, cy: f32, r: f32) {
 
     // Texte zuletzt
     let text = |c: usize, pin: usize, decimals: usize| match stats(c).filter(|st| st.have[pin]) {
-        Some(st) => (fixed(st.pins[pin], decimals), level_color(lim, st.pins[pin])),
+        Some(st) => (fixed(st.pins[pin], decimals), pin_color(lim, &st, pin)),
         None => ("–".to_string(), DIM2),
     };
     for pin in 0..PINS {
@@ -1204,16 +1213,6 @@ fn chart(p: &Painter, v: &View, r: R) {
     p.draw_history(rect(r.left - 9.0, top - 6.0, r.right + 8.0, r.bottom + 4.0), &v.monitor.history);
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum ChipState {
-    /// Alarm abgeschaltet
-    Disabled,
-    Active,
-    /// War ausgelöst (gehalten)
-    Latched,
-    Ok,
-}
-
 /// Form der Statusfelder je Skin.
 #[derive(Clone, Copy)]
 enum Shape {
@@ -1230,8 +1229,9 @@ fn dot_fits(p: &Painter, label: &str, r: &R) -> bool {
     p.sw(label, SF::Chip) + 9.0 + 12.0 <= r.right - r.left
 }
 
-/// Zeichnet ein Statusfeld; `dot`: grüner Punkt im Ruhezustand.
-fn chip(p: &Painter, shape: Shape, r: R, label: &str, state: ChipState, dot: bool) {
+/// Zeichnet ein Statusfeld; `dot`: Punkt im Ruhezustand (grün = in
+/// Ordnung, hohl und grau = nicht ausgewertet).
+fn chip(p: &Painter, shape: Shape, r: R, label: &str, state: Chip, dot: bool) {
     let fill = |i: f32, c: u32| {
         let (l, t, rr, b, m) = (r.left, r.top + i, r.right, r.bottom - i, (r.top + r.bottom) / 2.0);
         match shape {
@@ -1244,27 +1244,36 @@ fn chip(p: &Painter, shape: Shape, r: R, label: &str, state: ChipState, dot: boo
         }
     };
     match state {
-        ChipState::Active => {
+        Chip::Active => {
             fill(0.0, RED);
             p.st(label, SF::Chip, r, Align::Center, BG2);
         }
-        ChipState::Latched => {
+        Chip::Lost => {
+            fill(0.0, AMBER);
+            p.st(label, SF::Chip, r, Align::Center, BG2);
+        }
+        Chip::Latched => {
             fill(0.0, AMBER);
             fill(1.2, BG2);
             p.st(label, SF::Chip, r, Align::Center, AMBER);
         }
-        ChipState::Disabled => {
+        Chip::Off => {
             // nur blass, ohne Statuspunkt
             fill(0.0, IDLE);
             p.st(label, SF::Chip, r, Align::Center, FAINT);
         }
-        ChipState::Ok => {
+        Chip::Unknown | Chip::Ok => {
             fill(0.0, IDLE);
             // Punkt und Text gemeinsam zentriert
             if dot {
                 let x = (r.left + r.right - (p.sw(label, SF::Chip) + 9.0)) / 2.0;
                 let m = (r.top + r.bottom) / 2.0;
-                p.dot(x + 2.0, m, 2.0, GREEN);
+                if state == Chip::Ok {
+                    p.dot(x + 2.0, m, 2.0, GREEN);
+                } else {
+                    p.dot(x + 2.0, m, 2.5, DIM2);
+                    p.dot(x + 2.0, m, 1.3, IDLE);
+                }
                 p.st(label, SF::Chip, rect(x + 9.0, r.top, r.right, r.bottom), Align::Left, DIM2);
             } else {
                 p.st(label, SF::Chip, r, Align::Center, DIM2);
@@ -1282,29 +1291,12 @@ fn chips(p: &Painter, v: &View, l: &Lay) {
     // In schmalen Feldern entfällt der Punkt, dann aber in der ganzen Zeile.
     let dots = l.chips.iter().all(|(f, r)| dot_fits(p, t().chips[*f as usize], r));
     for (f, r) in &l.chips {
-        let st = v.monitor.fault(*f);
-        let state = if !v.config.alarm(*f).enabled {
-            ChipState::Disabled
-        } else if st.active {
-            ChipState::Active
-        } else if st.latched {
-            ChipState::Latched
-        } else {
-            ChipState::Ok
-        };
-        chip(p, shape, *r, t().chips[*f as usize], state, dots);
+        chip(p, shape, *r, t().chips[*f as usize], v.monitor.chip(v.config, *f), dots);
     }
     if let Some(r) = l.status {
         // Sammelstatus wie in der klassischen Minimalansicht: erster Alarm,
         // weitere als „+N“; die Verbindung gehört dazu.
-        let (active, latched) = min_state(v);
-        let (label, state) = if !active.is_empty() {
-            (min_label(&active), ChipState::Active)
-        } else if !latched.is_empty() {
-            (min_label(&latched), ChipState::Latched)
-        } else {
-            (min_label(&[]), ChipState::Ok)
-        };
+        let (state, label) = overall(v);
         chip(p, shape, r, &label, state, dot_fits(p, &label, &r));
     }
 }
@@ -1570,7 +1562,7 @@ mod tests {
                     for minimal in [false, true] {
                         let l = layout(&view(&reading, &mon, &cfg, skin, minimal), 2);
                         if let Some(r) = l.status {
-                            let longest = tx.chips.iter().chain([&tx.chip_ok]).map(|c| width(&format!("{c} +4"), SF::Chip)).fold(0.0, f32::max);
+                            let longest = tx.chips.iter().chain([&tx.chip_ok, &tx.chip_nodata]).map(|c| width(&format!("{c} +4"), SF::Chip)).fold(0.0, f32::max);
                             assert!(longest + 12.0 <= r.right - r.left, "{skin:?} minimal={minimal}: Sammelstatus zu breit ({longest})");
                         }
                         if let Some(r) = l.power {

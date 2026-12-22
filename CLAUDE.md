@@ -26,18 +26,23 @@ five at once): classic 14.1 MB working set, 2.9 MB private, 0.045 % CPU; Stealth
 These figures predate the per-frame DIB backbuffer. Old and new build side by side (`--mock`, 1109 px
 wide, 48 s, CPU time per second): classic 8.1 → 4.6 ms, Stealth 14.3 → 4.6, Harness 20.5 → 7.2, Hex
 radar 18.2 → 5.5, Strip 3.6 → 2.0; memory between frames unchanged.
+All figures above predate switching off the text input framework at startup (`ImmDisableIME`) and
+the static C runtime. Old and new build side by side (`--mock`, Stealth, 826 px wide at 144 DPI,
+60 s): working set 15.4 → 11.4 MB, private 3.1 → 2.6 MB, 37 → 29 modules, 4 → 2 threads, CPU
+unchanged (6.8 ms per second). The live figures have not been re-measured since.
 
 Thresholds: 12V-2x6 spec allows 9.2 A per pin (≈ 8.3 A/pin at 600 W). Default colors: green < 8.5 A,
 yellow 8.5–9.2 A, red ≥ 9.2 A, full scale 12 A. Imbalance defaults to percent (30 % above 20 A);
-sound is on by default for overcurrent and the PSU alarms. Active alarms clear with hysteresis
-(overcurrent 0.3 A below the limit, imbalance 10 % below limit and minimum load); imbalance is only
-evaluated when all six pins of a connector have values.
+sound is on by default for every alarm except a lost connection (new installations only) and repeats
+every 30 s while the alarm is active, until a click on the status line acknowledges it. Active alarms
+clear with hysteresis (overcurrent 0.3 A below the limit, imbalance 10 % below limit
+and minimum load); imbalance is only evaluated when all six pins of a connector have values.
 
 ## Build and test
 
 ```bash
-cargo build --release      # target\release\pinguard.exe (~400 KB, no console window)
-cargo test
+cargo build --release      # target\release\pinguard.exe (~580 KB, static C runtime, no console window)
+cargo test                 # includes the whitelist test of examples/hid_probe.rs (sends nothing)
 cargo clippy --all-targets                  # and again with --features sim (see below)
 cargo run -- --mock        # fake data, no hardware needed (--mock2: both connectors in use)
 cargo run --features sim -- --sim [SCENARIO]   # fake Afterburner (console), see docs/test-protocol.md
@@ -46,15 +51,17 @@ cargo run --features sim -- --sim [SCENARIO]   # fake Afterburner (console), see
 - Windows only, MSVC toolchain. `build.rs` embeds `assets/pinguard.ico` and the manifest for
   common controls version 6 by writing a `.res` file directly (no `rc.exe`, no extra crate).
   Regenerate the icon with `python assets/make_icon.py`.
-- Other flags: `--topmost`, `--source auto|hid|mahm` (data source for this run), `--mahm-name NAME`
-  (read a different shared memory section, tests only; such an instance runs next to the normal
-  one and never queries the real PSU unless `--source` says so).
+- Other flags: `--topmost`, `--minimized`, `--source auto|hid|mahm` (data source for this run),
+  `--mahm-name NAME` (read a different shared memory section, tests only; such an instance runs
+  next to the normal one and never queries the real PSU unless `--source` says so).
 - `examples/hid_probe.rs` is the measurement tool for the real PSU (raw dumps, rate and collision
   tests). It sends to the PSU, so run it only when the user asks for it.
 - Tests must not touch `%APPDATA%\PinGuard`, the registry or the notification area (temp dir only).
   This holds for a manually started test instance too: `--mahm-name` only changes the section and
   the single-instance name, the instance still reads the real `pinguard.ini` and writes simulated
-  alarms into the real `events.csv`. Start it with a redirected settings folder:
+  alarms into the real `events.csv` (`--mock`/`--mock2` never write `events.csv` and create no INI if
+  there is none, but they do use an existing `pinguard.ini`).
+  Start it with a redirected settings folder:
   `$env:APPDATA = "$env:TEMP\pinguard-test"; .\target\release\pinguard.exe --mahm-name PinGuardSim`
 - Failure cases: `docs/test-protocol.md` holds the catalog and the manual checklist. The simulator
   scenarios in `src/source/sim.rs` (feature `sim`, never in the release build) carry their expected
@@ -103,6 +110,7 @@ src/
                    dark context menu (two undocumented uxtheme ordinals, light menu if missing)
   tip.rs           custom tooltip popup
   dlg_tip.rs       tooltips in the dialogs: areas in dialog units, mouse tracking via WM_SETCURSOR
+  sound.rs         alarm beep: WAV generated in memory, played with PlaySoundW
   tray.rs          tray icon (icons generated at runtime)
   events.rs        event log events.csv
   autostart.rs     HKCU\...\Run entry
@@ -119,8 +127,8 @@ src/
   A device-dependent bitmap makes every antialiased GDI+ shape 3 to 5 times slower, a permanent DIB
   costs width × height × 4 bytes of private memory. Fill full-window areas without antialiasing
   (`fill_bg`).
-- **No continuous rendering.** Poll every 250 ms, redraw only when values change or on
-  `WM_PAINT`/resize; nothing is drawn while minimized.
+- **No continuous rendering.** Poll every 250 ms (200 ms at 5 direct queries per second), redraw only
+  when values change or on `WM_PAINT`/resize; nothing is drawn while minimized.
 - Look up MAHM entries **by name, never by index**; rebuild the lookup when `dwNumEntries` changes.
   Handle `0xDEAD` signature and a frozen timestamp (10 s, or three Afterburner polling periods if
   that is longer) by reconnecting. A poll gap above 3 s (standby) restarts that window.
@@ -131,7 +139,7 @@ src/
   register needs a line in that document first.
 - The HID query runs in the window thread, so its timeouts stay short (`MUTEX_MS`, `WRITE_MS`,
   `READ_MS` in `hid.rs`). In automatic mode the PSU is not queried while Afterburner delivers
-  PSU values.
+  all six pins of every connector it reports.
 - Keep dependencies minimal (currently only the `windows` crate); release profile is size-optimized.
 
 - **Skins share everything but geometry and style.** A skin describes its areas in
@@ -149,7 +157,9 @@ src/
 - The cause keys in `events.csv` (`offline`, `stalled`, `nopsu`, `novalues`, `nodevice`, `noanswer`, from
   `Reading::cause_key`) are part of the file format. Do not rename them; a new cause gets a new key
   and a line in `README.md`.
-- New settings get an INI key with a default; invalid or missing values fall back to the default.
+- New settings get an INI key with a default; invalid or missing values fall back to the default,
+  each on its own (then yellow is capped at red and full scale raised to red). One exception: a
+  missing `skin` key in an existing INI means Classic.
   Document user-visible features in `README.md` (English, no implementation details).
 - Code comments are in German, docs in English. Commit messages are in English, imperative summary line plus
   a bullet list body.

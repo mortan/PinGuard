@@ -319,7 +319,8 @@ impl MahmSource {
         // Neuverbinden der eingefrorene.
         let prev = if self.last_time != i32::MIN { Some(self.last_time) } else { self.stalled_at };
         self.stalled_at = None;
-        if h.time != self.last_time {
+        let ticked = h.time != self.last_time;
+        if ticked {
             if let Some(d) = prev.map(|p| h.time as i64 - p as i64).filter(|d| (1..=MAX_INTERVAL_S).contains(d)) {
                 self.interval_s = d as u32;
             }
@@ -332,6 +333,14 @@ impl MahmSource {
             return self.disconnect(now, RETRY_MS);
         }
 
+        // Fehlt eine Quelle, bei jedem neuen Stand von Afterburner neu suchen.
+        // `read_values` merkt nur, wenn ein gefundener Eintrag wandert; wird
+        // ein Pin erst später eingeschaltet und bleibt die Zahl der Einträge
+        // gleich (ein anderer wurde abgeschaltet), bliebe er sonst für immer
+        // leer und damit unüberwacht.
+        if ticked && self.index.as_ref().is_some_and(|ix| ix.slots.iter().any(|s| s.is_none())) {
+            self.index = None;
+        }
         let snap = match self.index.as_ref().and_then(|ix| read_values(b, &h, ix)) {
             Some(s) => s,
             None => {
@@ -476,6 +485,30 @@ mod tests {
         assert_eq!(src.poll_at(end + RETRY_MS + TICK, 0), Reading::Offline);
         drop(sec);
         assert!(run(&mut src, end + RETRY_MS + 2 * TICK, end + 3 * RETRY_MS).iter().all(|r| *r == Reading::Offline));
+    }
+
+    /// Eine Quelle, die erst später eingeschaltet wird, während die Zahl
+    /// der Einträge gleich bleibt (dafür wurde eine andere abgeschaltet):
+    /// die gefundenen Einträge liegen noch an ihrem Platz, also muss nach
+    /// den fehlenden neu gesucht werden. Sonst bliebe der Pin für immer
+    /// leer und sein Überstrom unbemerkt.
+    #[test]
+    fn missing_source_is_found_later() {
+        let sec = Section::new("later", &build(&[("PSU 12VHPWR1_1 current", "A", 7.0, 0), ("GPU usage", "%", 50.0, 0)]));
+        let mut src = MahmSource::new(&sec.name);
+        let Reading::Data(s) = src.poll_at(0, 0) else { panic!("keine Daten") };
+        assert_eq!((s.pin(0, 0), s.pin(0, 1)), (Some(7.0), None));
+        // Afterburner tauscht den zweiten Eintrag aus und schreibt den
+        // nächsten Stand (neuer Zeitstempel)
+        let mut b = build(&[("PSU 12VHPWR1_1 current", "A", 7.0, 0), ("PSU 12VHPWR1_2 current", "A", 11.0, 0)]);
+        b[20..24].copy_from_slice(&(crate::source::sim::TIME0 + 1).to_le_bytes());
+        sec.write(0, &b);
+        let Reading::Data(s) = src.poll_at(TICK, 0) else { panic!("keine Daten") };
+        assert_eq!((s.pin(0, 0), s.pin(0, 1)), (Some(7.0), Some(11.0)));
+        // ohne neuen Stand wird nicht bei jeder Abfrage neu gesucht
+        let before = src.index.clone();
+        src.poll_at(2 * TICK, 0);
+        assert_eq!(src.index, before);
     }
 
     #[test]

@@ -300,7 +300,7 @@ pub const SCENARIOS: &[Scenario] = &[
         phases: &[
             Phase::ok(4),
             Phase::ok(6).c1([2.0, 0.0, 1.9, 1.9, 1.9, 1.9]).expect("low load (9.6 A total), pin 2 at 0 A: NO alarm, imbalance figure stays white (below the 20 A minimum load)"),
-            Phase::ok(8).c1([8.0, 5.6, 5.6, 5.6, 5.6, 5.6]).expect("IMBALANCE red (33 %), imbalance figure red, no beep with default settings"),
+            Phase::ok(8).c1([8.0, 5.6, 5.6, 5.6, 5.6, 5.6]).expect("IMBALANCE red (33 %), imbalance figure red, pin 1 red (the outlier), one beep with default settings"),
             Phase::ok(5).c1([7.68, 5.664, 5.664, 5.664, 5.664, 5.664]).expect("28 %: IMBALANCE stays red (clears only below 27 %), figure yellow"),
             Phase::ok(5).expect("IMBALANCE latched; tooltip: peak 33 %, duration 13 s"),
         ],
@@ -369,7 +369,7 @@ pub const SCENARIOS: &[Scenario] = &[
         about: "A3: Afterburner is closed normally and started again",
         phases: &[
             Phase::ok(5),
-            Phase::ok(1).link(Link::Dead).expect("at once: notice \"Afterburner not running\", connection dot red with \"no data\", tray icon grey"),
+            Phase::ok(1).link(Link::Dead).expect("at once: notice \"Afterburner not running\", connection dot solid orange with \"no data\", frame orange (not red), tray icon grey"),
             Phase::ok(7).link(Link::Gone).expect("still not running; history chart shows a gap"),
             Phase::ok(8).expect("values back within 2 s, connection dot with orange ring (latched); event log: offline"),
         ],

@@ -153,7 +153,7 @@ extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 FillRect(dc, &rc, brush);
                 let _ = DeleteObject(brush);
 
-                let mut buf = [0u16; 512];
+                let mut buf = [0u16; 1024];
                 let n = GetWindowTextW(hwnd, &mut buf) as usize;
                 let old = SelectObject(dc, HFONT(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as _));
                 SetBkMode(dc, TRANSPARENT);

@@ -1,7 +1,7 @@
 //! PinGuard – kompakter 12V-2x6-/PSU-Monitor für das MSI MPG Ai1300TS.
 //!
 //! Win32-Fenster ohne Rahmen, GDI/GDI+-Zeichnen nur bei neuen Daten.
-//! Aufruf: `pinguard.exe [--mock] [--topmost] [--minimized]`
+//! Aufruf: `pinguard.exe [--mock] [--topmost] [--minimized] [--source M]`
 //!   --mock       Fake-Daten statt Afterburner (--mock2: beide Stecker belegt)
 //!   --topmost    immer im Vordergrund (wird auch über das Kontextmenü gemerkt)
 //!   --minimized  minimiert starten (Autostart mit „Minimiert starten“)
@@ -40,7 +40,7 @@ use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const TIMER_ID: usize = 1;
@@ -75,6 +75,9 @@ const WM_EXIT: u32 = WM_APP + 2;
 /// `CheckMenuRadioItem`)
 const CMD_SKIN0: usize = 20;
 const CLASS: PCWSTR = w!("PinGuardWindow");
+/// Solange ein Alarm mit Ton aktiv ist, wiederholt sich der Ton in diesem
+/// Abstand, bis ein Klick auf den Status ihn quittiert.
+const SOUND_REPEAT_MS: u64 = 30_000;
 
 struct App {
     source: Box<dyn PsuSource>,
@@ -98,6 +101,13 @@ struct App {
     /// Die Quelle steht durch die Aufrufparameter fest (`--mock`,
     /// `--source`, `--mahm-name`) und lässt sich nicht umstellen.
     source_locked: bool,
+    /// Simulierte Daten (`--mock`): nichts davon gehört ins Ereignis-Log.
+    mock: bool,
+    /// Zeitpunkt des letzten Alarmtons (für die Wiederholung)
+    beep_at: u64,
+    /// Der laufende Alarm ist quittiert: kein Ton mehr bis zum nächsten
+    /// neuen Alarm.
+    beep_acked: bool,
 }
 
 /// Baut die Datenquelle für eine Betriebsart.
@@ -132,6 +142,7 @@ impl App {
             self.log_events(raised);
             self.signal(hwnd, raised);
         }
+        self.repeat_sound();
         // Verlauf je Sekunde aufnehmen, auch wenn sich nichts ändert (die
         // Kurve wandert weiter); neu zeichnen nur, wenn sie zu sehen ist.
         let snap = match &self.reading {
@@ -141,6 +152,10 @@ impl App {
         let moved = self.monitor.record_power(now_ms() / 1000, snap) && self.settings.config.shows(model::Metric::History);
         if changed || moved {
             self.invalidate(hwnd);
+        }
+        // Zurückgestellten Text des Tray-Symbols nachholen.
+        if self.tray.due(now_ms()) {
+            self.sync_tray();
         }
         // Sichtbaren Tooltip auch ohne neue Daten nachführen (Dauer eines
         // aktiven Alarms läuft weiter); ohne Tooltip kostet das nichts.
@@ -282,7 +297,7 @@ impl App {
 
     /// Neu aufgetretene Alarme ins Ereignis-Log (falls eingeschaltet).
     fn log_events(&self, raised: [bool; model::FAULT_COUNT]) {
-        if !self.settings.event_log || !raised.iter().any(|r| *r) {
+        if self.mock || !self.settings.event_log || !raised.iter().any(|r| *r) {
             return;
         }
         let snap = match &self.reading {
@@ -302,6 +317,8 @@ impl App {
         unsafe {
             if any(|a| a.sound) {
                 sound::play();
+                self.beep_at = now_ms();
+                self.beep_acked = false;
             }
             if any(|a| a.show) {
                 // Auch aus dem Infobereich: dort ist das Fenster minimiert
@@ -327,6 +344,27 @@ impl App {
         }
     }
 
+    /// Ton wiederholen, solange ein Alarm mit Ton ansteht und nicht
+    /// quittiert ist: ein einzelner Ton geht im Spiel leicht unter.
+    fn repeat_sound(&mut self) {
+        if self.beep_acked || !self.monitor.sounding(&self.settings.config) {
+            return;
+        }
+        let now = now_ms();
+        if now.saturating_sub(self.beep_at) >= SOUND_REPEAT_MS {
+            sound::play();
+            self.beep_at = now;
+        }
+    }
+
+    /// Klick auf den Status bzw. Menü: gehaltene Alarme zurücksetzen und
+    /// den Ton eines noch aktiven Alarms quittieren.
+    fn acknowledge(&mut self, hwnd: HWND) {
+        self.monitor.clear_faults();
+        self.beep_acked = true;
+        self.invalidate(hwnd);
+    }
+
     /// Tray-Symbol an Zustand und Option anpassen (setzt nur bei Änderung).
     fn sync_tray(&mut self) {
         if !self.settings.tray {
@@ -340,7 +378,7 @@ impl App {
         let status = self.monitor.status(snap, &self.settings.config);
         let view = View { reading: &self.reading, monitor: &self.monitor, config: &self.settings.config, source_name: self.source.name(), now_ms: now_ms(), mean_legend: self.renderer.mean_legend, minimal: self.renderer.minimal, skin: self.renderer.skin };
         let tip = render::tray_tip(&view);
-        self.tray.set(status, &tip);
+        self.tray.set(status, &tip, now_ms());
     }
 
     /// Schließt das Fenster nur in den Infobereich (Option an und das
@@ -536,12 +574,39 @@ unsafe fn append(menu: HMENU, flags: MENU_ITEM_FLAGS, id: usize, text: &str) {
     let _ = AppendMenuW(menu, flags, id, PCWSTR(t.as_ptr()));
 }
 
-unsafe fn show_menu(hwnd: HWND, app: &mut App, mut pt: POINT) {
-    app.tip_cancel(hwnd);
+fn checked(on: bool) -> MENU_ITEM_FLAGS {
+    if on {
+        MF_CHECKED
+    } else {
+        MF_UNCHECKED
+    }
+}
+
+/// Kontextmenü zeigen und den gewählten Befehl ausführen. Menü und Dialoge
+/// pumpen Nachrichten (Timer, Schließen): währenddessen wird `App` nicht
+/// festgehalten, sondern danach neu geholt. Das Fenster kann inzwischen
+/// zerstört und `App` freigegeben sein.
+unsafe fn show_menu(hwnd: HWND, mut pt: POINT) {
     if pt.x == -1 && pt.y == -1 {
         let _ = GetCursorPos(&mut pt);
     }
-    let Ok(menu) = CreatePopupMenu() else { return };
+    let Some(menu) = app(hwnd).and_then(|a| {
+        a.tip_cancel(hwnd);
+        build_menu(a)
+    }) else {
+        return;
+    };
+    let _ = SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, None);
+    let _ = DestroyMenu(menu);
+    // Sonst schließt sich ein Menü aus dem Infobereich beim nächsten Mal
+    // nicht zuverlässig (bekanntes Verhalten von TrackPopupMenu).
+    let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+    run_command(hwnd, cmd.0 as usize);
+}
+
+unsafe fn build_menu(app: &App) -> Option<HMENU> {
+    let menu = CreatePopupMenu().ok()?;
     let tx = i18n::t();
     append(menu, MF_STRING, CMD_RESET_PEAKS, tx.menu_reset_peaks);
     append(menu, MF_STRING, CMD_RESET_FAULTS, tx.menu_reset_faults);
@@ -549,23 +614,15 @@ unsafe fn show_menu(hwnd: HWND, app: &mut App, mut pt: POINT) {
     let src_flags = if app.source_locked { MF_GRAYED } else { MF_ENABLED };
     append(menu, MF_STRING | src_flags, CMD_SOURCE, tx.menu_source);
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-    let min_on = if app.settings.minimal { MF_CHECKED } else { MF_UNCHECKED };
-    append(menu, MF_STRING | min_on, CMD_MINIMAL, tx.menu_minimal);
-    let top = if app.settings.topmost { MF_CHECKED } else { MF_UNCHECKED };
-    append(menu, MF_STRING | top, CMD_TOPMOST, tx.menu_topmost);
-    let tray_on = if app.settings.tray { MF_CHECKED } else { MF_UNCHECKED };
-    append(menu, MF_STRING | tray_on, CMD_TRAY, tx.menu_tray);
+    append(menu, MF_STRING | checked(app.settings.minimal), CMD_MINIMAL, tx.menu_minimal);
+    append(menu, MF_STRING | checked(app.settings.topmost), CMD_TOPMOST, tx.menu_topmost);
+    append(menu, MF_STRING | checked(app.settings.tray), CMD_TRAY, tx.menu_tray);
     // Nur mit Tray-Symbol wählbar (sonst wäre das Fenster nicht erreichbar)
-    let close_flags = match (app.settings.tray, app.settings.close_to_tray) {
-        (true, true) => MF_CHECKED,
-        (true, false) => MF_UNCHECKED,
-        (false, on) => MF_GRAYED | if on { MF_CHECKED } else { MF_UNCHECKED },
-    };
+    let close_flags = checked(app.settings.close_to_tray) | if app.settings.tray { MF_ENABLED } else { MF_GRAYED };
     append(menu, MF_STRING | close_flags, CMD_CLOSE_TRAY, tx.menu_close_tray);
     // Zustand aus der Registry, nicht aus der INI
     let auto = autostart::state();
-    let auto_on = if auto.is_some() { MF_CHECKED } else { MF_UNCHECKED };
-    append(menu, MF_STRING | auto_on, CMD_AUTOSTART, tx.menu_autostart);
+    append(menu, MF_STRING | checked(auto.is_some()), CMD_AUTOSTART, tx.menu_autostart);
     // Nur bei aktivem Autostart wählbar
     let min_flags = match auto {
         Some(true) => MF_CHECKED,
@@ -594,8 +651,7 @@ unsafe fn show_menu(hwnd: HWND, app: &mut App, mut pt: POINT) {
     }
     // Untermenü Ereignis-Log
     if let Ok(sub) = CreatePopupMenu() {
-        let rec = if app.settings.event_log { MF_CHECKED } else { MF_UNCHECKED };
-        append(sub, MF_STRING | rec, CMD_LOG_RECORD, tx.menu_log_record);
+        append(sub, MF_STRING | checked(app.settings.event_log), CMD_LOG_RECORD, tx.menu_log_record);
         append(sub, MF_STRING, CMD_LOG_OPEN, tx.menu_log_open);
         append(menu, MF_POPUP, sub.0 as usize, tx.menu_event_log);
     }
@@ -603,21 +659,50 @@ unsafe fn show_menu(hwnd: HWND, app: &mut App, mut pt: POINT) {
     // Versionszeile, nur zur Anzeige (aus Cargo.toml)
     append(menu, MF_STRING | MF_GRAYED, 0, concat!("PinGuard ", env!("CARGO_PKG_VERSION")));
     append(menu, MF_STRING, CMD_EXIT, tx.menu_exit);
-    let _ = SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, None);
-    let _ = DestroyMenu(menu);
-    // Sonst schließt sich ein Menü aus dem Infobereich beim nächsten Mal
-    // nicht zuverlässig (bekanntes Verhalten von TrackPopupMenu).
-    let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
-    match cmd.0 as usize {
+    Some(menu)
+}
+
+/// Führt einen Menübefehl aus.
+unsafe fn run_command(hwnd: HWND, cmd: usize) {
+    // Die Dialoge zuerst: sie laufen ohne Zugriff auf `App`.
+    match cmd {
+        CMD_SETTINGS => {
+            let Some(cfg) = app(hwnd).map(|a| a.settings.config) else { return };
+            let new = settings_dlg::edit(hwnd, cfg);
+            if let (Some(c), Some(app)) = (new, app(hwnd)) {
+                app.settings.config = c;
+                app.settings.save();
+                // Neu auswerten (z. B. abgeschaltete Alarme verschwinden sofort),
+                // aber keinen Ton für bereits bestehende Zustände: die
+                // Wiederholung beginnt erst nach ihrer Frist.
+                let raised = app.update_monitor();
+                app.beep_at = now_ms();
+                // Ein durch die neue Grenze entstandener Alarm ist nicht
+                // der, der quittiert wurde.
+                if raised.iter().zip(&c.alarms).any(|(r, a)| *r && a.sound) {
+                    app.beep_acked = false;
+                }
+                app.invalidate(hwnd);
+            }
+            return;
+        }
+        CMD_SOURCE => {
+            let Some((mode, rate, name)) = app(hwnd).map(|a| (a.settings.source, a.settings.hid_rate, a.mahm_name.clone())) else { return };
+            let new = source_dlg::edit(hwnd, mode, rate, &name);
+            if let (Some((mode, rate)), Some(app)) = (new, app(hwnd)) {
+                app.set_source(hwnd, mode, rate);
+            }
+            return;
+        }
+        _ => {}
+    }
+    let Some(app) = app(hwnd) else { return };
+    match cmd {
         CMD_RESET_PEAKS => {
             app.monitor.clear_peaks();
             app.invalidate(hwnd);
         }
-        CMD_RESET_FAULTS => {
-            app.monitor.clear_faults();
-            app.invalidate(hwnd);
-        }
+        CMD_RESET_FAULTS => app.acknowledge(hwnd),
         CMD_TOPMOST => {
             app.settings.topmost = !app.settings.topmost;
             let after = if app.settings.topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
@@ -625,21 +710,6 @@ unsafe fn show_menu(hwnd: HWND, app: &mut App, mut pt: POINT) {
             app.settings.save();
         }
         CMD_MINIMAL => app.set_minimal(hwnd, !app.settings.minimal),
-        CMD_SETTINGS => {
-            if let Some(c) = settings_dlg::edit(hwnd, app.settings.config) {
-                app.settings.config = c;
-                app.settings.save();
-                // Neu auswerten (z. B. abgeschaltete Alarme verschwinden sofort),
-                // aber keinen Ton für bereits bestehende Zustände.
-                app.update_monitor();
-                app.invalidate(hwnd);
-            }
-        }
-        CMD_SOURCE => {
-            if let Some((mode, rate)) = source_dlg::edit(hwnd, app.settings.source, app.settings.hid_rate, &app.mahm_name) {
-                app.set_source(hwnd, mode, rate);
-            }
-        }
         CMD_EXIT => {
             let _ = PostMessageW(hwnd, WM_EXIT, WPARAM(0), LPARAM(0));
         }
@@ -710,8 +780,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         match msg {
             tray::WM_TRAY => {
                 match (lp.0 & 0xFFFF) as u32 {
+                    // Ein Dialog ist offen (das Fenster ist gesperrt): ihn
+                    // nach vorne holen statt ein zweites Menü samt zweitem
+                    // Dialog darüber zu öffnen.
+                    WM_LBUTTONUP | WM_RBUTTONUP if !IsWindowEnabled(hwnd).as_bool() => {
+                        let _ = SetForegroundWindow(GetLastActivePopup(hwnd));
+                    }
                     WM_LBUTTONUP => app.restore(hwnd),
-                    WM_RBUTTONUP => show_menu(hwnd, app, POINT { x: -1, y: -1 }),
+                    WM_RBUTTONUP => show_menu(hwnd, POINT { x: -1, y: -1 }),
                     _ => {}
                 }
                 LRESULT(0)
@@ -790,10 +866,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     Some(render::WinButton::Close) => {
                         let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                     }
-                    None if in_status(app, pt.x, pt.y) => {
-                        app.monitor.clear_faults();
-                        app.invalidate(hwnd);
-                    }
+                    None if in_status(app, pt.x, pt.y) => app.acknowledge(hwnd),
                     None => {}
                 }
                 LRESULT(0)
@@ -817,11 +890,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_NCRBUTTONUP if wp.0 == HTCAPTION as usize => {
-                show_menu(hwnd, app, lparam_point(lp));
+                show_menu(hwnd, lparam_point(lp));
                 LRESULT(0)
             }
             WM_CONTEXTMENU => {
-                show_menu(hwnd, app, lparam_point(lp));
+                show_menu(hwnd, lparam_point(lp));
                 LRESULT(0)
             }
             WM_SIZE => {
@@ -904,10 +977,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_WELCOME => {
-                let mode = source_dlg::welcome(hwnd, &app.mahm_name);
+                let name = app.mahm_name.clone();
+                let mode = source_dlg::welcome(hwnd, &name);
+                // Der Dialog pumpt Nachrichten: das Fenster kann inzwischen
+                // geschlossen und `App` freigegeben sein, also neu holen.
                 // Speichert auch bei „automatisch“: die INI gibt es danach,
                 // der Dialog erscheint kein zweites Mal.
-                app.set_source(hwnd, mode, app.settings.hid_rate);
+                if let Some(app) = self::app(hwnd) {
+                    let rate = app.settings.hid_rate;
+                    app.set_source(hwnd, mode, rate);
+                }
                 LRESULT(0)
             }
             WM_DESTROY => {
@@ -944,6 +1023,10 @@ fn main() -> Result<()> {
     let mutex_name = wide(&mahm_name.map_or("Local\\PinGuard_SingleInstance".to_string(), |n| format!("Local\\PinGuard_SingleInstance_{n}")));
 
     unsafe {
+        // Vor dem ersten Fenster: ohne Eingabemethoden lädt Windows das
+        // Text-Eingabe-Framework nicht in den Prozess (rund 4 MB Working
+        // Set). Die Dialoge nehmen nur Zahlen entgegen.
+        let _ = windows::Win32::UI::Input::Ime::ImmDisableIME(u32::MAX);
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
         // Nur eine Instanz: vorhandenes Fenster nach vorne holen.
@@ -972,6 +1055,9 @@ fn main() -> Result<()> {
         // liest ohne ausdrückliche Angabe nur ihre simulierte Section und
         // fragt nie das echte Netzteil ab.
         let mock = has("--mock") || has("--mock2");
+        // Ein Probelauf mit simulierten Daten legt keine INI an: sonst
+        // bliebe beim ersten echten Start die Frage nach der Quelle aus.
+        settings.persist = !(mock && first_start);
         let arg_mode = args.iter().position(|a| a == "--source").and_then(|i| args.get(i + 1)).and_then(|m| SourceMode::from_key(m));
         let mode = arg_mode.unwrap_or(if mahm_name.is_some() { SourceMode::Mahm } else { settings.source });
         let source_locked = mock || arg_mode.is_some() || mahm_name.is_some();
@@ -1035,6 +1121,9 @@ fn main() -> Result<()> {
             resize_on_restore: false,
             mahm_name,
             source_locked,
+            mock,
+            beep_at: 0,
+            beep_acked: false,
         });
         app.renderer.set_dpi(GetDpiForWindow(hwnd));
         app.update_monitor();

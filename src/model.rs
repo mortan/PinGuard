@@ -2,8 +2,8 @@
 //! gelatchte Fehler. Enthält keine Windows-Abhängigkeiten und ist vollständig
 //! per Unit-Test prüfbar. Sichtbare Texte kommen aus `i18n`.
 
-/// Konfigurierbare Grenzwerte. Die Standardwerte entsprechen den
-/// RTSS-Overlays bzw. der 12V-2x6-Spezifikation.
+/// Konfigurierbare Grenzwerte. Die Standardwerte folgen der
+/// 12V-2x6-Spezifikation (9,2 A je Pin).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limits {
     /// Ab diesem Pin-Strom wird gelb gezeichnet.
@@ -97,6 +97,18 @@ impl Limits {
         }
     }
 
+    /// Ampelstufe des Pins `p` eines Steckers: sein Strom, und für den
+    /// Ausreißer einer Schieflast zusätzlich deren Stufe. Ein toter Pin
+    /// (0 A) wäre nach dem Strom allein grün, obwohl er die Ursache ist.
+    pub fn pin_state(&self, st: &ConnectorStats, p: usize) -> u8 {
+        let own = self.pin_level(st.pins[p]);
+        if p == st.dev_pin {
+            own.max(self.imbalance_level(st))
+        } else {
+            own
+        }
+    }
+
     /// Schieflast-Kennwert eines Steckers in der gewählten Messart
     /// (A bzw. %).
     pub fn imbalance_value(&self, st: &ConnectorStats) -> f32 {
@@ -176,6 +188,10 @@ impl Limits {
         if !ok(self.full_scale_a, field::FULL_SCALE) {
             return Err((field::FULL_SCALE, t.err_full_scale));
         }
+        // Sonst wäre ein Balken voll, bevor er rot wird.
+        if self.full_scale_a < self.pin_limit_a {
+            return Err((field::FULL_SCALE, t.err_full_scale_low));
+        }
         if !ok(self.imbalance_a, field::IMB_A) {
             return Err((field::IMB_A, t.err_imb_a));
         }
@@ -189,6 +205,36 @@ impl Limits {
             return Err((field::RATED_W, t.err_rated_w));
         }
         Ok(())
+    }
+
+    /// Wert eines Felds aus `field`.
+    fn field_mut(&mut self, f: usize) -> &mut f32 {
+        match f {
+            field::PIN_WARN => &mut self.pin_warn_a,
+            field::PIN_LIMIT => &mut self.pin_limit_a,
+            field::FULL_SCALE => &mut self.full_scale_a,
+            field::IMB_A => &mut self.imbalance_a,
+            field::IMB_PCT => &mut self.imbalance_pct,
+            field::IMB_MIN_LOAD => &mut self.imbalance_min_load_a,
+            _ => &mut self.connector_rated_w,
+        }
+    }
+
+    /// Macht von Hand verbogene Grenzwerte gültig: jedes Feld außerhalb
+    /// seines Bereichs fällt einzeln auf den Standard zurück (die übrigen
+    /// bleiben), danach gilt gelb ≤ rot ≤ Vollausschlag.
+    pub fn sanitized(mut self) -> Limits {
+        let mut def = Limits::default();
+        for f in 0..field::COUNT {
+            let (lo, hi) = field::RANGE[f];
+            let v = *self.field_mut(f);
+            if !(v.is_finite() && v >= lo && v <= hi) {
+                *self.field_mut(f) = *def.field_mut(f);
+            }
+        }
+        self.pin_warn_a = self.pin_warn_a.min(self.pin_limit_a);
+        self.full_scale_a = self.full_scale_a.max(self.pin_limit_a);
+        self
     }
 }
 
@@ -395,6 +441,19 @@ impl PsuSnapshot {
     pub fn has_psu(&self) -> bool {
         self.vals[..idx::GPU_W].iter().any(|v| v.is_some())
     }
+    /// Liefert mindestens ein Pin einen Wert? Ohne das lässt sich kein
+    /// Überstrom erkennen.
+    pub fn has_pins(&self) -> bool {
+        self.vals[idx::PIN0..idx::ALARM0].iter().any(|v| v.is_some())
+    }
+    /// Sind die Pinwerte vollständig: mindestens ein Stecker liefert Werte,
+    /// und jeder, der welche liefert, alle sechs? Erst damit sind Überstrom
+    /// und Schieflast lückenlos überwacht. Ein unbenutzter Stecker mit sechs
+    /// Nullwerten darf einen fehlenden Pin des anderen nicht verdecken.
+    pub fn pins_complete(&self) -> bool {
+        let have = |c: usize| (0..PINS).filter(|p| self.pin(c, *p).is_some()).count();
+        self.has_pins() && (0..CONNECTORS).all(|c| matches!(have(c), 0 | PINS))
+    }
 }
 
 /// Abgeleitete Werte eines Steckers.
@@ -419,6 +478,9 @@ pub struct ConnectorStats {
     pub imbalance_a: f32,
     /// größte Abweichung vom Mittelwert in % (0, solange Pins fehlen)
     pub deviation_pct: f32,
+    /// Pin mit der größten Abweichung vom Mittelwert (der Ausreißer einer
+    /// Schieflast, z. B. ein toter Pin); nur mit allen sechs Pins sinnvoll.
+    pub dev_pin: usize,
 }
 
 impl ConnectorStats {
@@ -440,11 +502,14 @@ impl ConnectorStats {
             (max_a, min_a) = (0.0, 0.0);
         }
         let mean = sum_a / PINS as f32;
-        let deviation_pct = if complete && mean > 0.5 {
-            pins.iter().map(|v| (v - mean).abs()).fold(0.0, f32::max) / mean * 100.0
-        } else {
-            0.0
-        };
+        let (mut dev_a, mut dev_pin) = (0.0f32, 0);
+        for (i, v) in pins.iter().enumerate() {
+            let d = (v - mean).abs();
+            if d > dev_a {
+                (dev_a, dev_pin) = (d, i);
+            }
+        }
+        let deviation_pct = if complete && mean > 0.5 { dev_a / mean * 100.0 } else { 0.0 };
         ConnectorStats {
             pins,
             have,
@@ -457,6 +522,7 @@ impl ConnectorStats {
             min_a,
             imbalance_a: if complete { max_a - min_a } else { 0.0 },
             deviation_pct,
+            dev_pin,
         }
     }
     pub fn active(&self) -> bool {
@@ -550,6 +616,12 @@ impl PowerHistory {
                 self.vals[i] = new;
                 return new.to_bits() != old.to_bits();
             }
+            _ => {}
+        }
+        // Eine Kurve aus lauter Lücken sieht nach dem Weiterrücken gleich
+        // aus: dann nicht neu zeichnen (z. B. ohne Datenquelle).
+        let had = self.any();
+        match self.last_s {
             Some(l) => {
                 let gap = sec - l;
                 let fill = if gap <= HISTORY_FILL_S { v } else { f32::NAN };
@@ -561,7 +633,12 @@ impl PowerHistory {
             None => self.push(v),
         }
         self.last_s = Some(sec);
-        true
+        had || self.any()
+    }
+
+    /// Enthält die Kurve mindestens einen Wert?
+    fn any(&self) -> bool {
+        self.vals.iter().any(|v| !v.is_nan())
     }
 
     /// Werte vom ältesten zum neuesten (`None` = Lücke).
@@ -615,12 +692,12 @@ impl Fault {
     pub fn title(self) -> &'static str {
         crate::i18n::t().fault_titles[self as usize]
     }
-    /// Standardverhalten: alle aktiv und haltend. Überstrom und die Alarme
-    /// des Netzteils melden sich zusätzlich mit Ton, weil man beim Spielen
-    /// selten auf den zweiten Monitor schaut. Schieflast und Verbindung
-    /// bleiben still (treten öfter auf und sind weniger dringend).
+    /// Standardverhalten: alle aktiv und haltend. Überstrom, Schieflast und
+    /// die Alarme des Netzteils melden sich zusätzlich mit Ton, weil man
+    /// beim Spielen selten auf den zweiten Monitor schaut (ein toter Pin bei
+    /// mittlerer Last löst nur Schieflast aus). Die Verbindung bleibt still.
     pub fn default_alarm(self) -> AlarmCfg {
-        let sound = matches!(self, Fault::Alarm1 | Fault::Alarm2 | Fault::OverCurrent);
+        let sound = self != Fault::NoData;
         AlarmCfg { sound, ..AlarmCfg::default() }
     }
 }
@@ -678,7 +755,10 @@ pub struct AlarmMemo {
     pub start_ms: u64,
     /// Zuletzt aktiv gesehen bzw. Ende (monotone Zeit)
     pub end_ms: u64,
+    /// Schlimmster Wert über alle Auslösungen seit dem Zurücksetzen
     pub worst: Worst,
+    /// Auslösungen seit dem Zurücksetzen
+    pub count: u32,
 }
 
 impl AlarmMemo {
@@ -694,6 +774,23 @@ pub struct FaultState {
     pub active: bool,
     /// War seit dem letzten Zurücksetzen mindestens einmal aktiv.
     pub latched: bool,
+}
+
+/// Anzeigezustand eines Alarms (Statusfeld, Tooltip, Sammelstatus).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chip {
+    /// In den Einstellungen abgeschaltet
+    Off,
+    Active,
+    /// Nur die Verbindung zur Datenquelle fehlt. Orange statt rot: Rot
+    /// bleibt den Alarmen am Stecker vorbehalten.
+    Lost,
+    /// Nicht mehr aktiv, aber gehalten
+    Latched,
+    /// Lässt sich gerade nicht auswerten: die Werte dafür fehlen. Ein
+    /// grünes „in Ordnung“ wäre hier eine Behauptung ohne Messung.
+    Unknown,
+    Ok,
 }
 
 /// Gesamtzustand für das Tray-Symbol.
@@ -725,6 +822,8 @@ pub struct Monitor {
     pub history: PowerHistory,
     /// Gedächtnis je Alarm (seit dem letzten Zurücksetzen)
     pub memo: [Option<AlarmMemo>; FAULT_COUNT],
+    /// Je Alarm: die Werte, die er braucht, lagen beim letzten Stand vor.
+    evaluated: [bool; FAULT_COUNT],
 }
 
 impl Monitor {
@@ -746,6 +845,9 @@ impl Monitor {
     pub fn update_at(&mut self, snap: Option<&PsuSnapshot>, cfg: &Config, now: Now) -> [bool; FAULT_COUNT] {
         let lim = &cfg.limits;
         let mut active = [false; FAULT_COUNT];
+        // Die Verbindung selbst lässt sich immer beurteilen.
+        let mut evaluated = [false; FAULT_COUNT];
+        evaluated[Fault::NoData as usize] = true;
         // Schlimmste Werte dieses Standes (für das Alarm-Gedächtnis)
         let mut worst_pin: Option<(usize, usize, f32)> = None;
         let mut worst_imb: Option<f32> = None;
@@ -778,12 +880,18 @@ impl Monitor {
                         let v = lim.imbalance_value(&st);
                         worst_imb = Some(worst_imb.map_or(v, |w| w.max(v)));
                     }
+                    evaluated[Fault::OverCurrent as usize] |= st.present;
                 }
-                active[Fault::Alarm1 as usize] = s.alarm(0).unwrap_or(false);
-                active[Fault::Alarm2 as usize] = s.alarm(1).unwrap_or(false);
+                evaluated[Fault::Imbalance as usize] = s.pins_complete();
+                for c in 0..CONNECTORS {
+                    let f = Fault::Alarm1 as usize + c;
+                    active[f] = s.alarm(c).unwrap_or(false);
+                    evaluated[f] = s.alarm(c).is_some();
+                }
             }
             _ => active[Fault::NoData as usize] = true,
         }
+        self.evaluated = evaluated;
         let mut raised = [false; FAULT_COUNT];
         let mut was = [false; FAULT_COUNT];
         for (i, (f, a)) in self.faults.iter_mut().zip(active).enumerate() {
@@ -801,13 +909,17 @@ impl Monitor {
             raised[Fault::NoData as usize] = false;
         }
 
-        // Alarm-Gedächtnis: bei steigender Flanke neu anlegen, solange aktiv
-        // Ende und schlimmsten Wert fortschreiben, beim Abfallen das Ende
-        // festhalten. Ohne Anzeige (weder aktiv noch gehalten) vergessen.
+        // Alarm-Gedächtnis: bei steigender Flanke Beginn neu setzen, solange
+        // aktiv Ende und schlimmsten Wert fortschreiben, beim Abfallen das
+        // Ende festhalten. Löst ein gehaltener Alarm erneut aus, bleibt der
+        // schlimmste Wert stehen und die Auslösungen werden gezählt (ein
+        // späterer, milderer Alarm verdeckt den schweren nicht). Ohne
+        // Anzeige (weder aktiv noch gehalten) vergessen.
         for (i, f) in FAULTS.iter().enumerate() {
             let st = self.faults[i];
             if raised[i] {
-                self.memo[i] = Some(AlarmMemo { at: now.local, start_ms: now.ms, end_ms: now.ms, worst: Worst::None });
+                let (worst, count) = self.memo[i].map_or((Worst::None, 0), |m| (m.worst, m.count));
+                self.memo[i] = Some(AlarmMemo { at: now.local, start_ms: now.ms, end_ms: now.ms, worst, count: count + 1 });
             }
             let Some(m) = self.memo[i].as_mut() else { continue };
             if st.active {
@@ -866,7 +978,8 @@ impl Monitor {
         if self.faults.iter().zip(FAULTS).any(|(f, k)| f.active && k != Fault::NoData) {
             return Status::Alarm;
         }
-        let Some(s) = snap.filter(|s| s.has_psu()) else { return Status::NoData };
+        // Ohne Pinwerte ist nichts überwacht: nicht grün melden.
+        let Some(s) = snap.filter(|s| s.has_pins()) else { return Status::NoData };
         if self.faults.iter().any(|f| f.latched) {
             return Status::Warn;
         }
@@ -910,7 +1023,32 @@ impl Monitor {
         self.faults[f as usize]
     }
 
-    #[allow(dead_code)] // in Tests genutzt
+    /// Anzeigezustand eines Alarms.
+    pub fn chip(&self, cfg: &Config, f: Fault) -> Chip {
+        let st = self.fault(f);
+        if !cfg.alarm(f).enabled {
+            Chip::Off
+        } else if st.active && f == Fault::NoData {
+            Chip::Lost
+        } else if st.active {
+            Chip::Active
+        } else if st.latched {
+            Chip::Latched
+        } else if !self.evaluated[f as usize] {
+            Chip::Unknown
+        } else {
+            Chip::Ok
+        }
+    }
+
+    /// Ist ein Alarm mit Ton aktiv? (Dann wird der Ton wiederholt.)
+    pub fn sounding(&self, cfg: &Config) -> bool {
+        // Vor dem ersten Kontakt ist die fehlende Verbindung kein Alarm.
+        let counts = |i: usize| self.seen_data || i != Fault::NoData as usize;
+        self.faults.iter().zip(&cfg.alarms).enumerate().any(|(i, (f, a))| f.active && a.enabled && a.sound && counts(i))
+    }
+
+    #[cfg(test)]
     pub fn any_latched_inactive(&self) -> bool {
         self.faults.iter().any(|f| f.latched && !f.active)
     }
@@ -966,8 +1104,8 @@ mod tests {
         for f in FAULTS {
             let a = cfg.alarm(f);
             assert!(a.enabled && a.latch && !a.show, "{f:?}");
-            let loud = matches!(f, Fault::Alarm1 | Fault::Alarm2 | Fault::OverCurrent);
-            assert_eq!(a.sound, loud, "{f:?}");
+            // Ton für alles am Stecker; nur die Verbindung bleibt still
+            assert_eq!(a.sound, f != Fault::NoData, "{f:?}");
         }
     }
 
@@ -1430,6 +1568,131 @@ mod tests {
         assert_eq!(m.history.iter().filter(|v| v.is_some()).count(), 1);
     }
 
+    /// Fehlen die Werte für einen Alarm, ist er „nicht ausgewertet“ statt
+    /// in Ordnung, und der Gesamtzustand ist nicht grün.
+    #[test]
+    fn missing_values_are_not_ok() {
+        let cfg = Config::default();
+        let mut m = Monitor::default();
+        // nur die Netzteil-Leistung (in Afterburner sind keine Pins an)
+        let mut only_power = PsuSnapshot::default();
+        only_power.vals[idx::PSU_W] = Some(300.0);
+        assert_eq!(m.update(Some(&only_power), &cfg), [false; FAULT_COUNT]);
+        for f in [Fault::Alarm1, Fault::Alarm2, Fault::OverCurrent, Fault::Imbalance] {
+            assert_eq!(m.chip(&cfg, f), Chip::Unknown, "{f:?}");
+        }
+        assert_eq!(m.chip(&cfg, Fault::NoData), Chip::Ok);
+        assert_eq!(m.status(Some(&only_power), &cfg), Status::NoData);
+        assert!(!only_power.has_pins() && !only_power.pins_complete());
+
+        // ein Pin fehlt, kein Alarmwert: Überstrom ja, Schieflast und
+        // Netzteil-Alarm nicht
+        // (Stecker 2 ist unbenutzt und vollständig: das darf den fehlenden
+        // Pin von Stecker 1 nicht verdecken)
+        let mut s = snap([5.0; 6], [0.0; 6]);
+        s.vals[idx::PIN0 + 1] = None;
+        s.vals[idx::ALARM0] = None;
+        m.update(Some(&s), &cfg);
+        assert_eq!(m.chip(&cfg, Fault::OverCurrent), Chip::Ok);
+        assert_eq!(m.chip(&cfg, Fault::Imbalance), Chip::Unknown);
+        assert_eq!(m.chip(&cfg, Fault::Alarm1), Chip::Unknown);
+        assert_eq!(m.chip(&cfg, Fault::Alarm2), Chip::Ok);
+        assert_eq!(m.status(Some(&s), &cfg), Status::Ok);
+        assert!(s.has_pins() && !s.pins_complete());
+        // Stecker 2 ohne Einträge: zählt nicht mit
+        let mut one = snap([5.0; 6], [0.0; 6]);
+        one.vals[idx::PIN0 + 6..idx::ALARM0].fill(None);
+        assert!(one.pins_complete());
+
+        // vollständig: alles ausgewertet; ohne Daten wieder nichts
+        let full = snap([5.0; 6], [0.0; 6]);
+        m.update(Some(&full), &cfg);
+        assert!(FAULTS.iter().all(|f| m.chip(&cfg, *f) == Chip::Ok));
+        assert!(full.pins_complete());
+        let mut off = cfg;
+        off.alarms[Fault::NoData as usize].enabled = false;
+        m.update(None, &off);
+        assert_eq!(m.chip(&off, Fault::OverCurrent), Chip::Unknown);
+        assert_eq!(m.chip(&off, Fault::NoData), Chip::Off);
+        // aktiv und gehalten gehen vor
+        m.update(Some(&snap([9.5, 5.0, 5.0, 5.0, 5.0, 5.0], [0.0; 6])), &cfg);
+        assert_eq!(m.chip(&cfg, Fault::OverCurrent), Chip::Active);
+        m.update(None, &cfg);
+        assert_eq!(m.chip(&cfg, Fault::OverCurrent), Chip::Latched);
+        // die fehlende Verbindung selbst: orange, nicht rot
+        assert_eq!(m.chip(&cfg, Fault::NoData), Chip::Lost);
+    }
+
+    /// Der Ausreißer einer Schieflast trägt deren Stufe: ein toter Pin ist
+    /// nicht grün.
+    #[test]
+    fn outlier_pin_takes_the_imbalance_level() {
+        let lim = Limits::default();
+        let st = ConnectorStats::from_snapshot(&snap([0.0, 7.0, 7.0, 7.0, 7.0, 7.0], [0.0; 6]), 0);
+        assert_eq!(st.dev_pin, 0);
+        assert_eq!(lim.imbalance_level(&st), 2);
+        assert_eq!(lim.pin_state(&st, 0), 2);
+        assert_eq!(lim.pin_state(&st, 1), 0);
+        // der Ausreißer kann auch der höchste Pin sein; sein eigener Strom
+        // zählt weiter
+        let st = ConnectorStats::from_snapshot(&snap([5.0, 5.0, 5.0, 9.0, 5.0, 5.0], [0.0; 6]), 0);
+        assert_eq!(st.dev_pin, 3);
+        assert_eq!((lim.imbalance_level(&st), lim.pin_state(&st, 3)), (2, 2));
+        // unter der Mindestlast keine Schieflast: nur der Strom zählt
+        let st = ConnectorStats::from_snapshot(&snap([0.0, 2.0, 2.0, 2.0, 2.0, 2.0], [0.0; 6]), 0);
+        assert_eq!((lim.imbalance_level(&st), lim.pin_state(&st, 0)), (0, 0));
+        // gleichmäßige Last
+        let st = ConnectorStats::from_snapshot(&snap([8.6; 6], [0.0; 6]), 0);
+        assert!((0..PINS).all(|p| lim.pin_state(&st, p) == 1));
+    }
+
+    /// Ton wird wiederholt, solange ein Alarm mit Ton aktiv ist.
+    #[test]
+    fn sounding_follows_active_alarms_with_sound() {
+        let mut cfg = Config::default();
+        let mut m = Monitor::default();
+        m.update(Some(&snap([5.0; 6], [0.0; 6])), &cfg);
+        assert!(!m.sounding(&cfg));
+        // gleichmäßig zu hoch: nur Überstrom, keine Schieflast
+        m.update(Some(&snap([9.5; 6], [0.0; 6])), &cfg);
+        assert!(m.sounding(&cfg));
+        cfg.alarms[Fault::OverCurrent as usize].sound = false;
+        assert!(!m.sounding(&cfg));
+        // gehalten, aber nicht mehr aktiv: still; die Verbindung ohnehin
+        cfg = Config::default();
+        m.update(Some(&snap([5.0; 6], [0.0; 6])), &cfg);
+        assert!(!m.sounding(&cfg));
+        m.update(None, &cfg);
+        assert!(!m.sounding(&cfg));
+        // Verbindung mit Ton: erst nach dem ersten Kontakt ein Alarm
+        cfg.alarms[Fault::NoData as usize].sound = true;
+        assert!(m.sounding(&cfg));
+        let mut fresh = Monitor::default();
+        fresh.update(None, &cfg);
+        assert!(!fresh.sounding(&cfg));
+    }
+
+    /// Eine Kurve ohne Werte muss beim Weiterrücken nicht neu gezeichnet
+    /// werden; der Schritt, mit dem der letzte Wert verschwindet, schon.
+    #[test]
+    fn empty_history_does_not_redraw() {
+        let mut h = PowerHistory::default();
+        assert!(!h.record(1, None));
+        assert!(!h.record(2, None));
+        assert!(h.record(3, Some(100.0)));
+        assert!(h.record(4, None));
+        // nach einer langen Lücke ist der Wert hinausgewandert: ein letztes Mal
+        assert!(h.record(4 + HISTORY_LEN as u64, None));
+        assert!(!h.record(5 + HISTORY_LEN as u64, None));
+    }
+
+    #[test]
+    fn full_scale_not_below_red() {
+        let l = Limits { full_scale_a: 9.0, ..Limits::default() };
+        assert_eq!(l.validate().unwrap_err().0, field::FULL_SCALE);
+        assert!(Limits { full_scale_a: 9.2, ..Limits::default() }.validate().is_ok());
+    }
+
     fn at(ms: u64, hour: u8, minute: u8) -> Now {
         Now { ms, local: LocalTime { year: 2026, month: 11, day: 12, hour, minute, second: 0 } }
     }
@@ -1456,10 +1719,14 @@ mod tests {
         assert_eq!(mo.duration_s(false, 99_000), 4);
         m.update_at(Some(&ok), &cfg, at(20_000, 14, 33));
         assert_eq!(m.memo(Fault::OverCurrent).unwrap().end_ms, 14_000);
-        // erneutes Auslösen ersetzt den alten Eintrag
+        assert_eq!(m.memo(Fault::OverCurrent).unwrap().count, 1);
+        // erneutes Auslösen, solange gehalten: Uhrzeit und Dauer der neuen
+        // Auslösung, aber der schlimmste Wert bleibt (ein milderer Alarm
+        // verdeckt den schweren nicht) und die Auslösungen werden gezählt
         m.update_at(Some(&snap([9.3, 7.0, 7.0, 7.0, 7.0, 7.0], [0.0; 6])), &cfg, at(30_000, 14, 40));
         let mo = m.memo(Fault::OverCurrent).unwrap();
-        assert_eq!((mo.at.hhmm(), mo.worst), ("14:40".to_string(), Worst::Pin { conn: 0, pin: 0, amps: 9.3 }));
+        assert_eq!((mo.at.hhmm(), mo.worst, mo.count), ("14:40".to_string(), Worst::Pin { conn: 0, pin: 2, amps: 9.8 }, 2));
+        assert_eq!(mo.duration_s(true, 30_000), 0);
         // Zurücksetzen: aktive behalten ihr Gedächtnis, inaktive verlieren es
         m.clear_faults();
         assert!(m.memo(Fault::OverCurrent).is_some());

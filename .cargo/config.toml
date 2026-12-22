@@ -1,0 +1,4 @@
+# Statische C-Laufzeit: die EXE braucht kein Visual-C++-Redistributable
+# (sonst fehlt auf einem frischen Windows VCRUNTIME140.dll).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

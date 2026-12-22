@@ -234,7 +234,10 @@ unsafe fn paint_button(h: HWND, dc: HDC) {
             }
             drop(shapes);
             let mut focus_rc = c.rc;
-            if !text.is_empty() {
+            // Ein Feld, das kaum breiter ist als sein Kästchen, hat keine
+            // sichtbare Beschriftung (sein Text ist nur der Name für
+            // Bildschirmleser); der Fokusrahmen umschließt dann das Feld.
+            if !text.is_empty() && s + c.px(12) <= c.rc.right {
                 let left = s + c.px(4);
                 let w = c.text_width(&text);
                 c.text(&text, RECT { left, ..c.rc }, DT_LEFT | DT_VCENTER, label);

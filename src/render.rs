@@ -135,6 +135,16 @@ fn level_color(l: &Limits, a: f32) -> u32 {
     }
 }
 
+/// Farbe des Pins `p`: nach seinem Strom; der Ausreißer einer Schieflast
+/// (z. B. ein toter Pin mit 0 A) in deren Stufe statt in gesundem Grün.
+fn pin_color(l: &Limits, st: &ConnectorStats, p: usize) -> u32 {
+    match l.pin_state(st, p) {
+        0 => GREEN,
+        1 => YELLOW,
+        _ => RED,
+    }
+}
+
 /// Farbe einer Kennzahl: unauffällig weiß, Farbe nur bei Warnung/Alarm.
 fn value_color(level: u8) -> u32 {
     match level {
@@ -358,6 +368,30 @@ fn min_state(v: &View) -> (Vec<Fault>, Vec<Fault>) {
     (active, latched)
 }
 
+/// Sind die Pins überwacht (liefert mindestens einer einen Wert)? Ohne das
+/// steht im Sammelstatus kein „alles in Ordnung“.
+fn monitored(v: &View) -> bool {
+    matches!(v.reading, Reading::Data(s) if s.has_pins())
+}
+
+/// Zustand des Rahmens und des Sammelstatus als Ganzes: aktiver Alarm,
+/// nur die Verbindung fehlt, gehaltener Alarm, nichts überwacht, sonst in
+/// Ordnung. `Chip::Off` kommt nicht vor.
+fn overall(v: &View) -> (Chip, String) {
+    let (active, latched) = min_state(v);
+    if active.iter().any(|f| *f != Fault::NoData) {
+        (Chip::Active, min_label(&active))
+    } else if !active.is_empty() {
+        (Chip::Lost, min_label(&active))
+    } else if !latched.is_empty() {
+        (Chip::Latched, min_label(&latched))
+    } else if !monitored(v) {
+        (Chip::Unknown, t().chip_nodata.to_string())
+    } else {
+        (Chip::Ok, min_label(&[]))
+    }
+}
+
 /// Beschriftung des Sammelstatus: erster Alarm, weitere als „+N“.
 fn min_label(fs: &[Fault]) -> String {
     match fs {
@@ -383,15 +417,12 @@ fn fault_what(lim: &Limits, f: Fault, source: &str) -> String {
 
 /// Zustandstext einer Fehlerart für den Tooltip.
 fn fault_state(v: &View, f: Fault) -> &'static str {
-    let st = v.monitor.fault(f);
-    if !v.config.alarm(f).enabled {
-        t().st_disabled
-    } else if st.active {
-        t().st_active
-    } else if st.latched {
-        t().st_latched
-    } else {
-        t().st_ok
+    match v.monitor.chip(v.config, f) {
+        Chip::Off => t().st_disabled,
+        Chip::Active | Chip::Lost => t().st_active,
+        Chip::Latched => t().st_latched,
+        Chip::Unknown => t().st_unknown,
+        Chip::Ok => t().st_ok,
     }
 }
 
@@ -453,7 +484,7 @@ fn memo_text(v: &View, f: Fault) -> Option<String> {
         })),
         Worst::Trip(code) => Some(i18n::trip_reason(code)),
     };
-    Some(i18n::memo_line(&m.at.hhmm(), worst.as_deref(), m.duration_s(st.active, v.now_ms)))
+    Some(i18n::memo_line(&m.at.hhmm(), worst.as_deref(), m.duration_s(st.active, v.now_ms), m.count))
 }
 
 /// Tooltip für eine Stelle der Oberfläche. `id` kennzeichnet den Bereich
@@ -646,8 +677,10 @@ pub fn hint_at(x: f32, y: f32, v: &View) -> Option<Hint> {
     None
 }
 
-/// Tooltip des Tray-Symbols: Steckerleistung, höchster Pin und aktive
-/// Alarme (Kurzname wie in der Statuszeile).
+/// Tooltip des Tray-Symbols: Steckerleistung, höchster Pin, aktive Alarme
+/// (Kurzname wie in der Statuszeile) und solche, die ausgelöst hatten und
+/// noch gehalten sind. Sonst wäre ein gelbes Symbol nach dem Spielen nicht
+/// von einer bloßen Warnstufe zu unterscheiden.
 pub fn tray_tip(v: &View) -> String {
     let mut s = String::from("PinGuard\n");
     match v.reading {
@@ -669,6 +702,15 @@ pub fn tray_tip(v: &View) -> String {
     if !active.is_empty() {
         s += "\n";
         s += &active.join(" · ");
+    }
+    let was: Vec<&str> = FAULTS
+        .iter()
+        .filter(|f| v.config.alarm(**f).enabled && matches!(v.monitor.fault(**f), FaultState { active: false, latched: true }))
+        .map(|f| t().chips[*f as usize])
+        .collect();
+    if !was.is_empty() {
+        s += "\n";
+        s += &i18n::tray_was(&was.join(" · "));
     }
     s
 }
@@ -1199,7 +1241,7 @@ impl Painter<'_> {
                 // bekommt keinen Balken, nicht 0 A.
                 let val = st.filter(|s| s.have[p]).map(|s| s.pins[p]);
                 if let Some(a) = val {
-                    let col = level_color(lim, a);
+                    let col = st.map_or(GREEN, |s| pin_color(lim, &s, p));
                     let y = y_of(a);
                     if bottom - y > 0.5 {
                         self.fill_round(rect(bx, y, bx + bw, bottom), 2.0, col, 1.0);
@@ -1459,8 +1501,8 @@ impl Painter<'_> {
             let txt = t().no_data;
             let right = cx - 7.0;
             clear(right - self.text_width(txt, F::Tiny) - 5.0);
-            dot(2.6, RED, 1.0);
-            self.text(txt, F::Tiny, rect(right - 56.0, cy - 6.5, right, cy + 5.5), Align::Right, RED, 1.0);
+            dot(2.6, AMBER, 1.0);
+            self.text(txt, F::Tiny, rect(right - 56.0, cy - 6.5, right, cy + 5.5), Align::Right, AMBER, 1.0);
         } else if st.latched {
             clear(cx - 7.0);
             dot(3.0, AMBER, 1.0);
@@ -1480,42 +1522,50 @@ impl Painter<'_> {
         self.text(&opt(watts, 0, "W"), F::Value, pr, Align::Center, ACCENT, 1.0);
 
         let r = rect(MIN_CHIP_X0, STATUS_Y0, MIN_X1, STATUS_Y1);
-        let (active, latched) = min_state(v);
-        if !active.is_empty() {
-            self.fill_round(r, 4.0, RED, 1.0);
-            self.text(&min_label(&active), F::Chip, r, Align::Center, 0xFFFFFF, 1.0);
-        } else if !latched.is_empty() {
-            self.fill_round(r, 4.0, AMBER, 1.0);
-            self.fill_round(rect(r.left + 1.2, r.top + 1.2, r.right - 1.2, r.bottom - 1.2), 3.0, PANEL, 1.0);
-            self.text(&min_label(&latched), F::Chip, r, Align::Center, AMBER, 1.0);
-        } else {
-            self.fill_round(r, 4.0, PANEL, 1.0);
-            let label = min_label(&[]);
-            let x = (r.left + r.right - (self.text_width(&label, F::Chip) + 9.0)) / 2.0;
-            self.fill_round(rect(x, r.top + 10.0, x + 4.0, r.top + 14.0), 2.0, GREEN, 0.8);
-            self.text(&label, F::Chip, rect(x + 9.0, r.top, r.right, r.bottom), Align::Left, DIM, 1.0);
-        }
+        let (state, label) = overall(v);
+        self.chip(r, &label, state);
     }
 
     fn draw_status(&self, v: &View) {
         for (f, label, r) in visible_chips(v) {
-            let st = v.monitor.fault(f);
-            if !v.config.alarm(f).enabled {
-                // Alarm abgeschaltet: nur blass, ohne Statuspunkt
+            self.chip(r, label, v.monitor.chip(v.config, f));
+        }
+    }
+
+    /// Ein Statusfeld: rot = aktiv, orange gefüllt = nur die Verbindung
+    /// fehlt, orange umrandet = gehalten, grüner
+    /// Punkt = in Ordnung, hohler grauer Punkt = nicht ausgewertet (Werte
+    /// fehlen), nur blass = Alarm abgeschaltet.
+    fn chip(&self, r: R, label: &str, state: Chip) {
+        match state {
+            Chip::Off => {
                 self.fill_round(r, 4.0, PANEL, 1.0);
                 self.text(label, F::Chip, r, Align::Center, FAINT, 1.0);
-            } else if st.active {
+            }
+            Chip::Active => {
                 self.fill_round(r, 4.0, RED, 1.0);
                 self.text(label, F::Chip, r, Align::Center, 0xFFFFFF, 1.0);
-            } else if st.latched {
+            }
+            Chip::Lost => {
+                self.fill_round(r, 4.0, AMBER, 1.0);
+                self.text(label, F::Chip, r, Align::Center, BG, 1.0);
+            }
+            Chip::Latched => {
                 self.fill_round(r, 4.0, AMBER, 1.0);
                 self.fill_round(rect(r.left + 1.2, r.top + 1.2, r.right - 1.2, r.bottom - 1.2), 3.0, PANEL, 1.0);
                 self.text(label, F::Chip, r, Align::Center, AMBER, 1.0);
-            } else {
+            }
+            Chip::Unknown | Chip::Ok => {
                 self.fill_round(r, 4.0, PANEL, 1.0);
                 // Punkt und Text gemeinsam zentrieren
                 let x = (r.left + r.right - (self.text_width(label, F::Chip) + 9.0)) / 2.0;
-                self.fill_round(rect(x, r.top + 10.0, x + 4.0, r.top + 14.0), 2.0, GREEN, 0.8);
+                let dot = rect(x, r.top + 10.0, x + 4.0, r.top + 14.0);
+                if state == Chip::Ok {
+                    self.fill_round(dot, 2.0, GREEN, 0.8);
+                } else {
+                    self.fill_round(rect(dot.left - 0.5, dot.top - 0.5, dot.right + 0.5, dot.bottom + 0.5), 2.5, DIM, 1.0);
+                    self.fill_round(rect(dot.left + 0.7, dot.top + 0.7, dot.right - 0.7, dot.bottom - 0.7), 1.3, PANEL, 1.0);
+                }
                 self.text(label, F::Chip, rect(x + 9.0, r.top, r.right, r.bottom), Align::Left, DIM, 1.0);
             }
         }
@@ -1533,6 +1583,8 @@ mod tests {
             s.vals[idx::PIN0 + PINS + p] = Some(0.0);
         }
         s.vals[idx::V12] = Some(12.0);
+        s.vals[idx::ALARM0] = Some(0.0);
+        s.vals[idx::ALARM0 + 1] = Some(0.0);
         s
     }
 
@@ -1931,7 +1983,7 @@ mod tests {
             // Sammelstatus der Minimalansicht: längster Name mit „+N“
             for l in [i18n::Lang::De, i18n::Lang::En] {
                 i18n::set_lang(l);
-                let longest = t().chips.iter().chain([&t().chip_ok]).map(|c| width(&format!("{c} +4"), F::Chip)).fold(0.0, f32::max);
+                let longest = t().chips.iter().chain([&t().chip_ok, &t().chip_nodata]).map(|c| width(&format!("{c} +4"), F::Chip)).fold(0.0, f32::max);
                 assert!(longest + 12.0 <= MIN_X1 - MIN_CHIP_X0, "Sammelstatus zu breit ({longest})");
             }
             assert!(width("1300 W", F::Value) + 6.0 <= MIN_POWER_X1 - STATUS_X0);
@@ -1947,7 +1999,11 @@ mod tests {
                     let w = width(&s, F::Msg);
                     assert!(w + 8.0 <= 184.0, "Hinweis {s} zu breit ({w})");
                 }
-                for s in [t().waiting, t().frozen, t().enable_plugin, t().check_psu] {
+                for s in [t().no_device, t().no_answer] {
+                    let w = width(s, F::Msg);
+                    assert!(w + 8.0 <= 184.0, "Hinweis {s} zu breit ({w})");
+                }
+                for s in [t().waiting, t().frozen, t().enable_plugin, t().check_psu, t().check_usb] {
                     let w = width(s, F::Label);
                     assert!(w + 8.0 <= 184.0, "Hinweis {s} zu breit ({w})");
                 }

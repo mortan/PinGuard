@@ -152,6 +152,8 @@ pub struct Texts {
     pub chips: [&'static str; FAULT_COUNT],
     /// Sammel-Statusfeld der Minimalansicht ohne Alarm
     pub chip_ok: &'static str,
+    /// Sammel-Statusfeld, solange keine Pinwerte vorliegen
+    pub chip_nodata: &'static str,
     // Kennzahl-Labels (kurz: ca. 50 Basiseinheiten bei 10er-Schrift)
     pub lbl_power: &'static str,
     pub lbl_sum: &'static str,
@@ -178,6 +180,8 @@ pub struct Texts {
     pub st_active: &'static str,
     pub st_latched: &'static str,
     pub st_ok: &'static str,
+    /// Alarm lässt sich nicht auswerten (Werte fehlen)
+    pub st_unknown: &'static str,
     /// Verbindung war unterbrochen (gehalten)
     pub link_latched: &'static str,
     pub tip_psu_w: &'static str,
@@ -229,6 +233,7 @@ pub struct Texts {
     pub err_limit_range: &'static str,
     pub err_warn_above: &'static str,
     pub err_full_scale: &'static str,
+    pub err_full_scale_low: &'static str,
     pub err_imb_a: &'static str,
     pub err_imb_pct: &'static str,
     pub err_min_load: &'static str,
@@ -269,8 +274,8 @@ pub struct Texts {
 
 static DE: Texts = Texts {
     menu_reset_peaks: "Peaks zurücksetzen\tDoppelklick",
-    menu_reset_faults: "Fehler zurücksetzen\tKlick auf Status",
-    menu_settings: "Grenzen und Alarme …",
+    menu_reset_faults: "Alarme zurücksetzen\tKlick auf Status",
+    menu_settings: "Einstellungen …",
     menu_topmost: "Immer im Vordergrund",
     menu_language: "Sprache",
     menu_lang_auto: "Automatisch (Windows)",
@@ -298,6 +303,7 @@ static DE: Texts = Texts {
     head_hist: "VERLAUF · 2 MIN",
     chips: ["ALARM S1", "ALARM S2", "ÜBERSTROM", "SCHIEFLAST", "VERBINDUNG"],
     chip_ok: "ALLES OK",
+    chip_nodata: "KEINE DATEN",
     lbl_power: "Leistung",
     lbl_sum: "Σ Strom",
     lbl_max: "Max",
@@ -320,6 +326,7 @@ static DE: Texts = Texts {
     st_active: "Jetzt aktiv.",
     st_latched: "War ausgelöst – Klick setzt zurück.",
     st_ok: "In Ordnung.",
+    st_unknown: "Nicht ausgewertet: die Werte dafür fehlen.",
     link_latched: "War unterbrochen – Klick setzt zurück.",
     tip_psu_w: "Gesamte Ausgangsleistung des Netzteils (DC-Seite)",
     tip_eff: "Vom Netzteil gemeldeter Wirkungsgrad",
@@ -417,6 +424,7 @@ static DE: Texts = Texts {
     err_limit_range: "Rot-Grenze muss zwischen 0,1 und 50 A liegen.",
     err_warn_above: "Gelb-Grenze darf nicht über der Rot-Grenze liegen.",
     err_full_scale: "Vollausschlag muss zwischen 1 und 50 A liegen.",
+    err_full_scale_low: "Vollausschlag darf nicht unter der roten Grenze liegen.",
     err_imb_a: "Schieflast-Grenze muss zwischen 0,1 und 50 A liegen.",
     err_imb_pct: "Schieflast-Grenze muss zwischen 1 und 500 % liegen.",
     err_min_load: "Mindestlast muss zwischen 0 und 300 A liegen.",
@@ -424,7 +432,7 @@ static DE: Texts = Texts {
 
     menu_source: "Datenquelle …",
     no_device: "Netzteil nicht gefunden",
-    check_usb: "USB-Kabel prüfen oder Afterburner starten",
+    check_usb: "USB-Kabel des Netzteils prüfen",
     no_answer: "Netzteil antwortet nicht",
     trips: ["Pin-Überstrom", "Schieflast", "über 18 A"],
     src_title: "PinGuard – Datenquelle",
@@ -456,8 +464,8 @@ static DE: Texts = Texts {
 
 static EN: Texts = Texts {
     menu_reset_peaks: "Reset peaks\tDouble-click",
-    menu_reset_faults: "Reset faults\tClick on status",
-    menu_settings: "Limits and alarms …",
+    menu_reset_faults: "Reset alarms\tClick on status",
+    menu_settings: "Settings …",
     menu_topmost: "Always on top",
     menu_language: "Language",
     menu_lang_auto: "Automatic (Windows)",
@@ -485,6 +493,7 @@ static EN: Texts = Texts {
     head_hist: "HISTORY · 2 MIN",
     chips: ["ALARM C1", "ALARM C2", "OVERCURRENT", "IMBALANCE", "LINK"],
     chip_ok: "ALL OK",
+    chip_nodata: "NO DATA",
     lbl_power: "Power",
     lbl_sum: "Σ Amps",
     lbl_max: "Max",
@@ -507,6 +516,7 @@ static EN: Texts = Texts {
     st_active: "Active now.",
     st_latched: "Was triggered – click to reset.",
     st_ok: "OK.",
+    st_unknown: "Not evaluated: its values are missing.",
     link_latched: "Was interrupted – click to reset.",
     tip_psu_w: "Total PSU output power (DC side)",
     tip_eff: "Efficiency reported by the PSU",
@@ -604,6 +614,7 @@ static EN: Texts = Texts {
     err_limit_range: "Red limit must be between 0.1 and 50 A.",
     err_warn_above: "Yellow limit must not be above the red limit.",
     err_full_scale: "Full scale must be between 1 and 50 A.",
+    err_full_scale_low: "Full scale must not be below the red limit.",
     err_imb_a: "Imbalance limit must be between 0.1 and 50 A.",
     err_imb_pct: "Imbalance limit must be between 1 and 500 %.",
     err_min_load: "Minimum load must be between 0 and 300 A.",
@@ -611,7 +622,7 @@ static EN: Texts = Texts {
 
     menu_source: "Data source …",
     no_device: "PSU not found",
-    check_usb: "Check the USB cable or start Afterburner",
+    check_usb: "Check the PSU's USB cable",
     no_answer: "PSU not answering",
     trips: ["pin overcurrent", "imbalance", "above 18 A"],
     src_title: "PinGuard – Data source",
@@ -823,12 +834,21 @@ pub fn tip_history(now: &str, peak: Option<(&str, u64)>, scale: &str) -> String 
 
 /// Alarm-Gedächtnis im Tooltip: Uhrzeit ("14:32"), schlimmster Wert (fertig
 /// formatiert, siehe `memo_pin`/`memo_peak`) und Dauer in Sekunden.
-pub fn memo_line(time: &str, worst: Option<&str>, secs: u64) -> String {
+/// `count`: Auslösungen seit dem Zurücksetzen; ab der zweiten steht die
+/// Zahl dabei, Uhrzeit und Dauer gelten dann der letzten, der Wert allen.
+pub fn memo_line(time: &str, worst: Option<&str>, secs: u64, count: u32) -> String {
     let d = duration(secs);
+    let n = if count > 1 { format!(" ({count}×)") } else { String::new() };
     match worst {
-        Some(w) => pick(format!("Ausgelöst {time} Uhr, {w}, Dauer {d}"), format!("Triggered {time}, {w}, duration {d}")),
-        None => pick(format!("Ausgelöst {time} Uhr, Dauer {d}"), format!("Triggered {time}, duration {d}")),
+        Some(w) => pick(format!("Ausgelöst {time} Uhr{n}, {w}, Dauer {d}"), format!("Triggered {time}{n}, {w}, duration {d}")),
+        None => pick(format!("Ausgelöst {time} Uhr{n}, Dauer {d}"), format!("Triggered {time}{n}, duration {d}")),
     }
+}
+
+/// Zeile im Tooltip des Tray-Symbols: Alarme, die ausgelöst hatten und noch
+/// gehalten sind (`names` fertig verbunden).
+pub fn tray_was(names: &str) -> String {
+    pick(format!("War aktiv: {names}"), format!("Was active: {names}"))
 }
 
 /// Höchster Pin-Strom eines Alarms; `conn` nur, wenn der Stecker genannt

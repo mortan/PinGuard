@@ -33,7 +33,7 @@ Labels used in the text: **[observed]** = seen directly in the code or the metad
 - **Reading and writing are cleanly separated.** Byte 1 is the command type:
   `0x51` = READ, `0x50` = WRITE, `0xFA` = HANDSHAKE. The device has no feature reports
   at all. If PinGuard only sends `0x51` and `0xFA 0x51`, it cannot change any setting
-  [derived, see 2.6].
+  [derived, see 2.7].
 - The mutex `Global\MSI_PSU_Mutex` is locked **by MSI Center around every transaction**,
   **but by Afterburner's PSU.dll only during the handshake**. Afterburner's cyclic polling
   runs without the mutex.
@@ -206,7 +206,9 @@ MSI Center uses model-dependent index tables (`Alert_Index_P/T/TS`).
 - There are no feature reports. Write access is therefore only possible via output reports with
   `0x50` (and presumably `0xF1`).
 - **Rule for PinGuard:** A hard-compiled whitelist that only allows
-  `[0xFA, 0x51]` and `[0x51, r]` with `r ∈ {0xE0, 0xC1, 0xE1, 0x20, 0xD0, 0xD1, 0x10–0x13, 0x42}`.
+  `[0xFA, 0x51]` and `[0x51, r]` with `r ∈ {0xE0, 0xC1, 0xE1, 0xD0, 0xD1, 0x10–0x13, 0x42}`.
+  (`0x20` was in this list and has been removed: the Ai1300TS does not answer it. The product itself
+  sends only `FA 51`, `51 E0` and `51 C1`, see `docs/plan-data-sources.md`, section 5.6.)
   All other bytes of the report are 0. Nothing more is needed.
 
 Residual risk: Whether the firmware has a side effect on a *read* command with an unknown
@@ -381,8 +383,8 @@ Rationale:
   its cause** (pin overcurrent / imbalance / 18 A) instead of just 0/1, the AC voltage and the
   protection alarms. In addition, the rate can be increased if the firmware allows it.
 - Cost: negligible resource usage, roughly 1.5 days of work.
-- Afterburner remains necessary for the RTSS overlays. As long as its PSU plugin is active,
-  two programs poll without shared protection. Therefore run PinGuard at a low rate and with the same
+- As long as Afterburner runs with its PSU plugin active, two programs poll without shared
+  protection. Therefore run PinGuard at a low rate and with the same
   commands.
 
 Order:

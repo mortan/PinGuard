@@ -229,9 +229,16 @@ unsafe fn read(dlg: HWND) -> Option<Config> {
     let mut vals = [0f32; field::COUNT];
     for (i, v) in vals.iter_mut().enumerate() {
         let id = ID_LIMIT0 + i as i32;
+        // Ein ausgegrautes Feld (z. B. der Grenzwert der nicht gewählten
+        // Messart) lässt sich gerade nicht korrigieren und bekäme auch den
+        // Fokus nicht: steht dort etwas Ungültiges, gilt der Standard,
+        // statt OK zu blockieren.
+        let locked = GetDlgItem(dlg, id).is_ok_and(|h| !windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(h).as_bool());
+        let (lo, hi) = field::RANGE[i];
         match parse_num(&get_text(dlg, id)) {
-            Some(n) => *v = n,
-            None => {
+            Some(n) if !locked || (lo..=hi).contains(&n) => *v = n,
+            _ if locked => *v = limit_vals(&Limits::default())[i],
+            _ => {
                 error(dlg, id, t().err_number);
                 return None;
             }
@@ -357,7 +364,10 @@ unsafe fn init(dlg: HWND, ctx: &mut Ctx) {
         tips.add(15, y - 1, 105, 13, TIP_FAULT0 + fi as i32);
         for (ci, &x) in COL_X.iter().enumerate() {
             let id = ID_ALARM0 + (fi * 4 + ci) as i32;
-            ctl(dlg, f, bt, "", BS_AUTOCHECKBOX | WS_TABSTOP.0, x, y, 10, 10, id);
+            // Der Name steht nur für Bildschirmleser im Fenstertext; für
+            // eine Beschriftung ist das Feld zu schmal (`dlg_theme`).
+            let name = format!("{} · {}", fault.title(), tx.alarm_cols[ci]);
+            ctl(dlg, f, bt, &name, BS_AUTOCHECKBOX | WS_TABSTOP.0, x, y, 10, 10, id);
             tips.add(x - 10, y - 1, 30, 13, id);
         }
     }

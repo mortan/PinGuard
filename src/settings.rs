@@ -22,7 +22,7 @@ use crate::i18n::LangPref;
 use crate::model::{Config, ImbalanceMode, FAULTS, METRICS};
 use crate::render::Skin;
 use crate::source::{hid, SourceMode};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
@@ -49,11 +49,14 @@ pub struct Settings {
     /// Abfragen pro Sekunde beim direkten Lesen (`hid::RATES`)
     pub hid_rate: u8,
     pub config: Config,
+    /// In die INI schreiben. Aus nur bei einem Probelauf (`--mock`) ohne
+    /// vorhandene INI; steht nicht in der Datei.
+    pub persist: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { rect: None, topmost: false, minimal: false, skin: Skin::default(), lang: LangPref::Auto, event_log: true, tray: false, close_to_tray: false, source: SourceMode::Auto, hid_rate: hid::DEFAULT_RATE, config: Config::default() }
+        Settings { rect: None, topmost: false, minimal: false, skin: Skin::default(), lang: LangPref::Auto, event_log: true, tray: false, close_to_tray: false, source: SourceMode::Auto, hid_rate: hid::DEFAULT_RATE, config: Config::default(), persist: true }
     }
 }
 
@@ -143,10 +146,9 @@ impl Settings {
                 }
             }
         }
-        // Ungültige (z. B. von Hand verbogene) Grenzwerte → Standard.
-        if lim.validate().is_ok() {
-            s.config.limits = lim;
-        }
+        // Ungültige (z. B. von Hand verbogene) Grenzwerte fallen einzeln auf
+        // den Standard zurück; die übrigen bleiben, wie sie eingestellt sind.
+        s.config.limits = lim.sanitized();
         if let (Some(x), Some(y), Some(w), Some(h)) = (x, y, w, h) {
             if w > 50 && h > 30 {
                 s.rect = Some((x, y, w, h));
@@ -214,19 +216,36 @@ impl Settings {
     }
 
     pub fn load() -> Settings {
-        path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|t| Settings::parse(&t))
-            .unwrap_or_default()
+        path().and_then(|p| Settings::load_from(&p)).unwrap_or_default()
+    }
+
+    /// Liest die INI. Ungültiges UTF-8 (z. B. in einem Editor als ANSI
+    /// gespeichert; die Kommentare enthalten Umlaute) verwirft nur die
+    /// betroffenen Zeichen, nicht die ganze Datei: sonst gälten alle
+    /// Einstellungen als Standard und das nächste Speichern überschriebe sie.
+    fn load_from(p: &Path) -> Option<Settings> {
+        let bytes = std::fs::read(p).ok()?;
+        Some(Settings::parse(&String::from_utf8_lossy(&bytes)))
     }
 
     pub fn save(&self) {
-        if let Some(p) = path() {
-            if let Some(dir) = p.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::write(p, self.serialize());
+        if !self.persist {
+            return;
         }
+        if let Some(p) = path() {
+            let _ = self.save_to(&p);
+        }
+    }
+
+    /// Schreibt erst eine Nachbardatei und benennt sie dann um: bricht das
+    /// Schreiben ab (Absturz, Stromausfall), bleibt die alte INI ganz.
+    fn save_to(&self, p: &Path) -> std::io::Result<()> {
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = p.with_extension("ini.tmp");
+        std::fs::write(&tmp, self.serialize())?;
+        std::fs::rename(&tmp, p)
     }
 }
 
@@ -237,7 +256,7 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let mut s = Settings { rect: Some((-1700, 120, 660, 294)), topmost: true, minimal: true, skin: Skin::Radar, lang: LangPref::En, event_log: false, tray: true, close_to_tray: true, source: SourceMode::Hid, hid_rate: 5, config: Config::default() };
+        let mut s = Settings { rect: Some((-1700, 120, 660, 294)), topmost: true, minimal: true, skin: Skin::Radar, lang: LangPref::En, event_log: false, tray: true, close_to_tray: true, source: SourceMode::Hid, hid_rate: 5, config: Config::default(), persist: true };
         s.config.show[Metric::History as usize] = true;
         s.config.show[Metric::MeanLine as usize] = true;
         s.config.show[Metric::WarnLine as usize] = false;
@@ -304,7 +323,37 @@ mod tests {
         assert_eq!(Settings::parse("lang = de").lang, LangPref::De);
         // Komma erlaubt
         assert_eq!(Settings::parse("pin_limit=9,5").config.limits.pin_limit_a, 9.5);
-        // inkonsistent (gelb > rot) → Standard
-        assert_eq!(Settings::parse("pin_warn=11\npin_limit=9").config.limits, Limits::default());
+        // inkonsistent (gelb > rot): gelb folgt rot, der Rest bleibt
+        let l = Settings::parse("pin_warn=11\npin_limit=9\nrated_w=450").config.limits;
+        assert_eq!((l.pin_warn_a, l.pin_limit_a, l.connector_rated_w), (9.0, 9.0, 450.0));
+        // ein ungültiger Wert verwirft nur sich selbst: eine strengere rote
+        // Grenze bleibt, gelb und Vollausschlag passen sich an
+        let l = Settings::parse("pin_limit=8\nrated_w=40\nfull_scale=5").config.limits;
+        assert_eq!((l.pin_warn_a, l.pin_limit_a, l.full_scale_a, l.connector_rated_w), (8.0, 8.0, 8.0, 600.0));
+        assert!(l.validate().is_ok());
+        assert_eq!(Settings::parse("pin_limit=abc\nimbalance_pct=0").config.limits, Limits::default());
+    }
+
+    /// Datei mit ungültigem UTF-8 (als ANSI gespeichert) behält ihre Werte,
+    /// und Speichern ersetzt die Datei als Ganzes.
+    #[test]
+    fn ansi_file_and_atomic_save() {
+        let dir = std::env::temp_dir().join(format!("pinguard-test-ini-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = dir.join("pinguard.ini");
+        let mut s = Settings { tray: true, ..Settings::default() };
+        s.config.limits.pin_limit_a = 8.9;
+        s.save_to(&p).unwrap();
+        assert_eq!(Settings::load_from(&p), Some(s));
+        assert!(!p.with_extension("ini.tmp").exists());
+        // "Schließen" in Windows-1252: 0xDF ist kein gültiges UTF-8
+        let mut bytes = b"# Schlie\xDFen\ntray=1\npin_limit=8.9\nskin=stealth\n".to_vec();
+        bytes.extend_from_slice(b"minimal=1\n");
+        std::fs::write(&p, bytes).unwrap();
+        let l = Settings::load_from(&p).unwrap();
+        assert!(l.tray && l.minimal);
+        assert_eq!(l.config.limits.pin_limit_a, 8.9);
+        assert_eq!(Settings::load_from(&dir.join("fehlt.ini")), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

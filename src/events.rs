@@ -1,7 +1,8 @@
 //! Ereignis-Log: bei jedem neu auftretenden Alarm eine Zeile in
 //! `%APPDATA%\PinGuard\events.csv`. Trennzeichen Semikolon, Dezimalpunkt,
 //! unabhängig von der Sprache der Oberfläche, damit die Datei
-//! maschinenlesbar bleibt. Schreibfehler werden still ignoriert.
+//! maschinenlesbar bleibt. Bei einem Schreibfehler (Datei gesperrt) bleiben
+//! die Zeilen liegen und kommen mit dem nächsten Alarm nach.
 //!
 //! Spalte `alarm`: `Fault::key`; bei „keine Daten“ steht stattdessen die
 //! Ursache (`offline`, `stalled`, `nopsu`, `novalues`, `nodevice`, `noanswer`).
@@ -65,10 +66,10 @@ pub fn append(path: &Path, lines: &[String], max: u64) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let size = std::fs::metadata(path).map(|m| m.len()).ok();
-    if size.is_some_and(|s| s > max) {
-        std::fs::rename(path, path.with_file_name(OLD_NAME))?;
-    }
-    let fresh = size.is_none_or(|s| s > max);
+    // Lässt sich die volle Datei nicht umbenennen (die ältere ist woanders
+    // geöffnet), weiter anhängen: sonst gingen alle späteren Alarme verloren.
+    let renamed = size.is_some_and(|s| s > max) && std::fs::rename(path, path.with_file_name(OLD_NAME)).is_ok();
+    let fresh = size.is_none() || renamed;
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
     let mut out = String::new();
     if fresh {
@@ -82,10 +83,25 @@ pub fn append(path: &Path, lines: &[String], max: u64) -> std::io::Result<()> {
     f.write_all(out.as_bytes())
 }
 
-/// Schreibt die Zeilen ins Log unter `%APPDATA%\PinGuard`; Fehler still.
+/// So viele Zeilen bleiben höchstens liegen, wenn die Datei gesperrt ist.
+const PENDING_MAX: usize = 200;
+
+/// Zeilen, die sich nicht schreiben ließen (Datei z. B. in Excel geöffnet);
+/// sie kommen mit dem nächsten Alarm nach.
+static PENDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Schreibt die Zeilen ins Log unter `%APPDATA%\PinGuard`. Schlägt das
+/// fehl, bleiben sie (begrenzt) liegen und werden beim nächsten Mal
+/// nachgetragen; eine Meldung gibt es nicht.
 pub fn log(lines: &[String]) {
-    if let Some(d) = dir() {
-        let _ = append(&d.join(FILE_NAME), lines, MAX_BYTES);
+    let Some(d) = dir() else { return };
+    let Ok(mut pending) = PENDING.lock() else { return };
+    pending.extend_from_slice(lines);
+    if append(&d.join(FILE_NAME), &pending, MAX_BYTES).is_ok() {
+        pending.clear();
+    } else if pending.len() > PENDING_MAX {
+        let drop = pending.len() - PENDING_MAX;
+        pending.drain(..drop);
     }
 }
 
@@ -137,6 +153,14 @@ mod tests {
         drop(lock);
         append(&p, &["d".into()], 200).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), format!("{}\r\na\r\nd\r\n", header()));
+        // Ist nur die ältere Datei gesperrt, wird ohne Rotieren weiter
+        // angehängt statt gar nicht mehr geschrieben.
+        let old = dir.join(OLD_NAME);
+        std::fs::write(&old, "alt").unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&old).unwrap();
+        append(&p, &["e".into()], 1).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), format!("{}\r\na\r\nd\r\ne\r\n", header()));
+        drop(lock);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
