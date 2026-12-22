@@ -982,14 +982,14 @@ impl Drop for Renderer {
 /// zeichnet als in einer geräteabhängigen Bitmap (ganzes Bild etwa ein Drittel
 /// der Zeit, pixelgleich). Sie belegt w*h*4 Byte im Prozess, deshalb lebt sie
 /// nur während des Zeichnens; das Anlegen kostet je Bild etwa 0,3 ms.
-struct Backbuffer {
-    dc: HDC,
+pub(crate) struct Backbuffer {
+    pub(crate) dc: HDC,
     bmp: HBITMAP,
     old_bmp: HGDIOBJ,
 }
 
 impl Backbuffer {
-    unsafe fn new(wnd_dc: HDC, w: i32, h: i32) -> Option<Self> {
+    pub(crate) unsafe fn new(wnd_dc: HDC, w: i32, h: i32) -> Option<Self> {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,

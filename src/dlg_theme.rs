@@ -8,6 +8,7 @@
 //! Benutzung: `apply` am Ende von `WM_INITDIALOG`, `handle` am Anfang der
 //! Dialogprozedur. `dark_menus` stellt einmal beim Start die Menüs um.
 
+use crate::render::Backbuffer;
 use std::sync::OnceLock;
 use windows::core::{w, PCSTR};
 use windows::Win32::Foundation::*;
@@ -76,6 +77,8 @@ struct Shapes(*mut GpGraphics);
 
 impl Shapes {
     unsafe fn new(dc: HDC) -> Option<Shapes> {
+        // Im Speicherbild müssen die GDI-Flächen fertig sein, bevor GDI+ darüber zeichnet.
+        let _ = GdiFlush();
         let mut g: *mut GpGraphics = std::ptr::null_mut();
         if GdipCreateFromHDC(dc, &mut g).0 != 0 {
             return None;
@@ -304,13 +307,31 @@ unsafe fn hook(h: HWND, proc: Proc) {
     SetWindowLongPtrW(h, GWLP_USERDATA, old);
 }
 
+/// Erst im Speicher zeichnen, dann in einem Zug kopieren: Direkt gezeichnet
+/// wäre beim Überfahren kurz der leere Hintergrund zu sehen (Flackern).
+unsafe fn paint_buffered(h: HWND, dc: HDC, paint: unsafe fn(HWND, HDC)) {
+    // Ein Gruppenrahmen füllt seine Fläche nicht; eine Kopie würde die
+    // Elemente darin überdecken. (Auswahlfelder haben hier Werte bis 3.)
+    let group = GetWindowLongW(h, GWL_STYLE) as u32 & BS_TYPEMASK == 7;
+    let mut rc = RECT::default();
+    let _ = GetClientRect(h, &mut rc);
+    let buffer = if group { None } else { Backbuffer::new(dc, rc.right, rc.bottom) };
+    match buffer {
+        Some(b) => {
+            paint(h, b.dc);
+            let _ = BitBlt(dc, 0, 0, rc.right, rc.bottom, b.dc, 0, 0, SRCCOPY);
+        }
+        None => paint(h, dc),
+    }
+}
+
 /// `WM_PAINT` und Verwandte durch `paint` ersetzen. `None`: nicht behandelt.
 unsafe fn paint_msg(h: HWND, msg: u32, wp: WPARAM, paint: unsafe fn(HWND, HDC)) -> Option<LRESULT> {
     match msg {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(h, &mut ps);
-            paint(h, dc);
+            paint_buffered(h, dc, paint);
             let _ = EndPaint(h, &ps);
             Some(LRESULT(0))
         }
