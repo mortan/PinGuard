@@ -3,6 +3,7 @@
 //! werden in `WM_INITDIALOG` in Dialogeinheiten angelegt. Dadurch gibt es
 //! Tab-Navigation, Enter/Esc und DPI-Skalierung ohne Ressourcendatei.
 
+use crate::dlg_theme;
 use crate::i18n::{short, t};
 use crate::model::{field, AlarmCfg, Config, ImbalanceMode, Limits, Metric, CONNECTOR_METRICS, FAULTS, FAULT_COUNT, METRICS, METRIC_COUNT, PSU_METRICS};use crate::settings::parse_num;
 use windows::core::{w, PCWSTR};
@@ -337,12 +338,16 @@ unsafe fn init(dlg: HWND, ctx: &Ctx) {
 }
 
 unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
+    if let Some(r) = dlg_theme::handle(msg, wp, lp) {
+        return r;
+    }
     match msg {
         WM_INITDIALOG => {
             let ctx = &mut *(lp.0 as *mut Ctx);
             ctx.font = HFONT(SendMessageW(dlg, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as _);
             SetWindowLongPtrW(dlg, GWLP_USERDATA, lp.0);
             init(dlg, ctx);
+            dlg_theme::apply(dlg);
             0 // Fokus selbst gesetzt
         }
         WM_COMMAND => {

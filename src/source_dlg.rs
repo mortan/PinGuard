@@ -3,6 +3,7 @@
 //! Quelle wählen. Gebaut wie der Einstellungsdialog (Speichervorlage,
 //! Steuerelemente in `WM_INITDIALOG`).
 
+use crate::dlg_theme;
 use crate::i18n::t;
 use crate::settings_dlg::{ctl, get_check, set_check, template, wide, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, SS_LEFT};
 use crate::source::{hid, mahm::MahmSource, PsuSource, Reading, SourceMode, SOURCE_MODES};
@@ -173,6 +174,9 @@ unsafe fn fit(dlg: HWND, height: i32) {
 }
 
 unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
+    if let Some(r) = dlg_theme::handle(msg, wp, lp) {
+        return r;
+    }
     match msg {
         WM_INITDIALOG => {
             let ctx = &*(lp.0 as *const Ctx);
@@ -180,6 +184,7 @@ unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let font = HFONT(SendMessageW(dlg, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as _);
             let h = init(dlg, font, ctx);
             fit(dlg, h);
+            dlg_theme::apply(dlg);
             1 // Fokus auf das erste Element mit Tabstopp
         }
         WM_COMMAND => {

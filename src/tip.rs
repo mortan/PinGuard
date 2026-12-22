@@ -1,7 +1,6 @@
 //! Eigener Tooltip: kleines Popup-Fenster im Stil der App, mit GDI gezeichnet.
 //!
-//! Bewusst nicht das Tooltip-Control aus comctl32: ohne Manifest sähe es alt
-//! und hell aus, und weil fast die ganze Fensterfläche als Titelleiste gilt
+//! Bewusst nicht das Tooltip-Control aus comctl32: es wäre hell, und weil fast die ganze Fensterfläche als Titelleiste gilt
 //! (Ziehen), müsste die Maus ohnehin von Hand verfolgt werden.
 //!
 //! Das Fenster nimmt weder Fokus noch Mausklicks an. Der Text liegt als

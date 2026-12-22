@@ -12,6 +12,7 @@
 #![cfg_attr(not(feature = "sim"), windows_subsystem = "windows")]
 
 mod autostart;
+mod dlg_theme;
 mod events;
 mod i18n;
 mod model;
@@ -1042,6 +1043,7 @@ fn main() -> Result<()> {
         app.sync_tray();
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(app) as isize);
 
+        dlg_theme::dark_menus();
         // Dunkler Rahmen (Windows 11); die Ecken folgen dem Skin, siehe unten.
         let dark: BOOL = TRUE;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);

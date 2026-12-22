@@ -21,6 +21,8 @@ All notable changes to PinGuard. The format follows
 
 - An existing installation switches to *Automatic*: it keeps using Afterburner as before and
   only reads the PSU itself while Afterburner delivers no PSU values.
+- The settings dialog, the data source dialogs and the right-click menu are dark, matching the
+  main window.
 
 ## [0.2.1] - 2026-12-17
 

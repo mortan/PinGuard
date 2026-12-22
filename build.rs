@@ -1,6 +1,7 @@
 //! Bindet `assets/pinguard.ico` als Anwendungssymbol in die EXE ein
 //! (Symbolgruppe 1, die `main.rs` per `LoadIconW` lädt und der Explorer
-//! anzeigt). Die `.res`-Datei wird hier direkt geschrieben, damit weder der
+//! anzeigt), dazu das Manifest für die Steuerelemente der Version 6 (ohne
+//! es zeichnet Windows Dialoge und Meldungen im alten Stil). Die `.res`-Datei wird hier direkt geschrieben, damit weder der
 //! Ressourcen-Compiler (`rc.exe`) noch eine zusätzliche Crate nötig ist; der
 //! MSVC-Linker nimmt `.res`-Dateien unmittelbar an.
 
@@ -8,6 +9,17 @@ use std::path::PathBuf;
 
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
+const RT_MANIFEST: u16 = 24;
+
+/// Nur die Abhängigkeit von comctl32 Version 6; alles andere bleibt wie
+/// ohne Manifest.
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+<dependency><dependentAssembly>
+<assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+</dependentAssembly></dependency>
+</assembly>
+"#;
 
 fn u16_at(b: &[u8], o: usize) -> u16 {
     u16::from_le_bytes([b[o], b[o + 1]])
@@ -37,7 +49,7 @@ fn push(res: &mut Vec<u8>, kind: u16, id: u16, flags: u16, data: &[u8]) {
 }
 
 /// Wandelt eine ICO-Datei in eine `.res` mit den Einzelbildern (RT_ICON
-/// 1..n) und der Symbolgruppe 1.
+/// 1..n), der Symbolgruppe 1 und dem Manifest (Name 1: Manifest der EXE).
 fn ico_to_res(ico: &[u8]) -> Vec<u8> {
     assert!(ico.len() >= 6 && u16_at(ico, 0) == 0 && u16_at(ico, 2) == 1, "keine ICO-Datei");
     let count = u16_at(ico, 4) as usize;
@@ -55,6 +67,7 @@ fn ico_to_res(ico: &[u8]) -> Vec<u8> {
         group.extend(id.to_le_bytes());
     }
     push(&mut res, RT_GROUP_ICON, 1, 0x1030, &group);
+    push(&mut res, RT_MANIFEST, 1, 0x1030, MANIFEST.as_bytes());
     res
 }
 

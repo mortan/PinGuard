@@ -40,8 +40,9 @@ cargo run -- --mock        # fake data, no hardware needed (--mock2: both connec
 cargo run --features sim -- --sim [SCENARIO]   # fake Afterburner (console), see docs/test-protocol.md
 ```
 
-- Windows only, MSVC toolchain. `build.rs` embeds `assets/pinguard.ico` by writing a `.res` file
-  directly (no `rc.exe`, no extra crate). Regenerate the icon with `python assets/make_icon.py`.
+- Windows only, MSVC toolchain. `build.rs` embeds `assets/pinguard.ico` and the manifest for
+  common controls version 6 by writing a `.res` file directly (no `rc.exe`, no extra crate).
+  Regenerate the icon with `python assets/make_icon.py`.
 - Other flags: `--topmost`, `--source auto|hid|mahm` (data source for this run), `--mahm-name NAME`
   (read a different shared memory section, tests only; such an instance runs next to the normal
   one and never queries the real PSU unless `--source` says so).
@@ -94,6 +95,9 @@ src/
   settings.rs      INI persistence (%APPDATA%\PinGuard\pinguard.ini)
   settings_dlg.rs  native Win32 settings dialog (in-memory template)
   source_dlg.rs    dialog "Data source" and the one-time dialog at the first start
+  dlg_theme.rs     dark look of both dialogs: colors via WM_CTLCOLOR*, own WM_PAINT for buttons,
+                   check boxes, radio buttons, group frames and the drop-down field;
+                   dark context menu (two undocumented uxtheme ordinals, light menu if missing)
   tip.rs           custom tooltip popup
   tray.rs          tray icon (icons generated at runtime)
   events.rs        event log events.csv
