@@ -8,7 +8,7 @@ use crate::i18n::{short, t};
 use crate::model::{field, AlarmCfg, Config, ImbalanceMode, Limits, Metric, CONNECTOR_METRICS, FAULTS, FAULT_COUNT, METRICS, METRIC_COUNT, PSU_METRICS};use crate::settings::parse_num;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::HFONT;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -92,6 +92,31 @@ pub(crate) fn template(title: &str, w: i16, h: i16) -> Vec<u32> {
         t.push(0);
     }
     t.chunks(2).map(|c| c[0] as u32 | (c[1] as u32) << 16).collect()
+}
+
+/// Linke obere Ecke eines `w` × `h` großen Fensters mittig über `over`, aber
+/// ganz innerhalb von `work`. Passt es nicht hinein, zählt die Ecke links oben.
+fn centered(over: &RECT, work: &RECT, w: i32, h: i32) -> (i32, i32) {
+    let x = (over.left + over.right - w) / 2;
+    let y = (over.top + over.bottom - h) / 2;
+    (x.min(work.right - w).max(work.left), y.min(work.bottom - h).max(work.top))
+}
+
+/// Setzt Größe und Position eines Dialogs: mittig über dem Besitzer (ohne
+/// sichtbaren Besitzer: auf dem Bildschirm), ohne über den Rand von dessen
+/// Monitor zu ragen.
+pub(crate) unsafe fn place(dlg: HWND, w: i32, h: i32) {
+    let owner = GetParent(dlg).ok().filter(|o| IsWindowVisible(*o).as_bool() && !IsIconic(*o).as_bool());
+    let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !GetMonitorInfoW(MonitorFromWindow(owner.unwrap_or(dlg), MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+        mi.rcWork = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
+    }
+    let mut over = RECT::default();
+    if !owner.is_some_and(|o| GetWindowRect(o, &mut over).is_ok()) {
+        over = mi.rcWork;
+    }
+    let (x, y) = centered(&over, &mi.rcWork, w, h);
+    let _ = SetWindowPos(dlg, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 struct Ctx {
@@ -347,6 +372,10 @@ unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             ctx.font = HFONT(SendMessageW(dlg, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as _);
             SetWindowLongPtrW(dlg, GWLP_USERDATA, lp.0);
             init(dlg, ctx);
+            let mut r = RECT::default();
+            if GetWindowRect(dlg, &mut r).is_ok() {
+                place(dlg, r.right - r.left, r.bottom - r.top);
+            }
             dlg_theme::apply(dlg);
             0 // Fokus selbst gesetzt
         }
@@ -389,4 +418,26 @@ pub fn edit(owner: HWND, cfg: Config) -> Option<Config> {
         )
     };
     (r == 1).then_some(ctx.cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT { left, top, right, bottom }
+    }
+
+    #[test]
+    fn dialog_stays_on_the_monitor_of_the_owner() {
+        // Zweiter Monitor links oberhalb des Hauptmonitors
+        let work = rect(-1920, -200, 0, 840);
+        // Genug Platz: mittig über dem Besitzer, auch bei negativen Koordinaten
+        assert_eq!(centered(&rect(-1200, 0, -800, 200), &work, 600, 400), (-1300, -100));
+        // Besitzer in der Ecke rechts unten und links oben
+        assert_eq!(centered(&rect(-400, 700, 0, 840), &work, 600, 400), (-600, 440));
+        assert_eq!(centered(&rect(-1920, -200, -1520, 0), &work, 600, 400), (-1920, -200));
+        // Größer als der Monitor: Titelleiste bleibt erreichbar
+        assert_eq!(centered(&rect(-1200, 0, -800, 200), &work, 2000, 1200), (-1920, -200));
+    }
 }

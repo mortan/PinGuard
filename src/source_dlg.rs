@@ -5,7 +5,7 @@
 
 use crate::dlg_theme;
 use crate::i18n::t;
-use crate::settings_dlg::{ctl, get_check, set_check, template, wide, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, SS_LEFT};
+use crate::settings_dlg::{ctl, get_check, place, set_check, template, wide, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, SS_LEFT};
 use crate::source::{hid, mahm::MahmSource, PsuSource, Reading, SourceMode, SOURCE_MODES};
 use windows::core::w;
 use windows::Win32::Foundation::*;
@@ -153,8 +153,7 @@ unsafe fn init(dlg: HWND, f: HFONT, ctx: &Ctx) -> i32 {
     y + 21
 }
 
-/// Dialog auf die Höhe seines Inhalts bringen und über dem Besitzer (ohne
-/// sichtbaren Besitzer: auf dem Bildschirm) zentrieren.
+/// Dialog auf die Höhe seines Inhalts bringen und neu platzieren.
 unsafe fn fit(dlg: HWND, height: i32) {
     let mut r = RECT { left: 0, top: 0, right: DLG_W as i32, bottom: height };
     let _ = MapDialogRect(dlg, &mut r);
@@ -162,15 +161,7 @@ unsafe fn fit(dlg: HWND, height: i32) {
     let ex = WINDOW_EX_STYLE(GetWindowLongW(dlg, GWL_EXSTYLE) as u32);
     let _ = AdjustWindowRectEx(&mut r, style, false, ex);
     let (w, h) = (r.right - r.left, r.bottom - r.top);
-    let mut area = RECT::default();
-    let owner = GetParent(dlg).ok().filter(|o| IsWindowVisible(*o).as_bool() && !IsIconic(*o).as_bool());
-    let over = owner.is_some_and(|o| GetWindowRect(o, &mut area).is_ok());
-    if !over {
-        area = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
-    }
-    let x = (area.left + area.right - w) / 2;
-    let y = ((area.top + area.bottom - h) / 2).max(0);
-    let _ = SetWindowPos(dlg, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    place(dlg, w, h);
 }
 
 unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {

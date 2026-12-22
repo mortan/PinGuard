@@ -23,6 +23,8 @@ All notable changes to PinGuard. The format follows
   only reads the PSU itself while Afterburner delivers no PSU values.
 - The settings dialog, the data source dialogs and the right-click menu are dark, matching the
   main window.
+- The settings dialog and the data source dialogs open centered over the main window and stay
+  completely on its monitor.
 
 ## [0.2.1] - 2026-12-17
 
