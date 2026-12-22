@@ -4,6 +4,24 @@ All notable changes to PinGuard. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **PinGuard can read the PSU directly over USB**, without MSI Afterburner. Right-click →
+  *Data source …* chooses between *Automatic* (Afterburner while it delivers PSU values,
+  otherwise directly), *Always directly from the PSU* and *MSI Afterburner only*. PinGuard only
+  sends read requests; it cannot change any setting of the PSU.
+- With direct reading, the tooltip of a PSU alarm names the reason the PSU gives (pin
+  overcurrent, imbalance, above 18 A).
+- A one-time dialog at the first start shows what was found and asks for the data source.
+- Command line option `--source auto|hid|mahm`; event log causes `nodevice` and `noanswer`.
+
+### Changed
+
+- An existing installation switches to *Automatic*: it keeps using Afterburner as before and
+  only reads the PSU itself while Afterburner delivers no PSU values.
+
 ## [0.2.1] - 2026-12-17
 
 ### Changed

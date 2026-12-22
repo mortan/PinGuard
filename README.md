@@ -28,15 +28,21 @@ The same load cycle in the minimal view:
 - Windows 11
 - **MSI MPG Ai1300TS PCIE5** with its USB cable connected to the **G.I. port** of the PSU and to
   a USB header on the mainboard
-- **[MSI Afterburner](https://www.msi.com/Landing/afterburner/graphics-cards)** **4.6.7 or newer**,
-  running in the background
+- Optional: **[MSI Afterburner](https://www.msi.com/Landing/afterburner/graphics-cards)**
+  **4.6.7 or newer**
 
-PinGuard does not talk to the power supply itself. Afterburner's bundled **PSU monitoring plugin**
-reads the PSU over USB and publishes the values; PinGuard only reads them from Afterburner's
-shared memory. So Afterburner has to run whenever you want to use PinGuard. RivaTuner Statistics
+PinGuard can get its values in two ways: from Afterburner, whose bundled **PSU monitoring plugin**
+reads the PSU over USB and publishes the values, or directly from the PSU over the same USB cable.
+By default it uses Afterburner while that delivers PSU values and reads the PSU itself otherwise,
+so PinGuard also works without Afterburner. See [Data source](#data-source). RivaTuner Statistics
 Server (the on-screen display) is not needed.
 
+The MPG Ai1600TS uses the same protocol and is detected as well, but has not been tested.
+
 ## Setting up MSI Afterburner
+
+Only needed if you want PinGuard to take its values from Afterburner, or want Afterburner to
+react to alarms (see below).
 
 You only need to do this once.
 
@@ -152,7 +158,7 @@ Note: PSU power is the DC output power. The draw from the wall is roughly PSU po
 - **S key:** switch to the next skin (while the window is active).
 - **Click the status line or the connection dot:** clear latched alarms.
 - **Double-click:** reset the peaks.
-- **Right-click:** menu with reset, *Limits and alarms …*, *Minimal view*, *Skin*, *Always on top*,
+- **Right-click:** menu with reset, *Limits and alarms …*, *Data source …*, *Minimal view*, *Skin*, *Always on top*,
   *Minimize to notification area*, *Close to notification area*, *Start with Windows*,
   *Start minimized*, *Language*, *Event log* and *Exit*.
 - **Start minimized:** available while *Start with Windows* is on. PinGuard then starts
@@ -281,6 +287,28 @@ settings, so later versions with different defaults don't change an existing set
 The same dialog lets you show or hide each metric, the rails, the yellow warning line, the average
 line and the history chart.
 
+### Data source
+
+Right-click → *Data source …* shows whether the PSU was found on USB and whether Afterburner is
+delivering PSU values, and lets you choose:
+
+- **Automatic** (default): Afterburner while it delivers PSU values, otherwise directly from the
+  PSU. When Afterburner stops, PinGuard continues without a gap; once Afterburner has been
+  delivering again for five seconds, PinGuard goes back to it. This way two programs never query
+  the PSU at the same time unless you choose that yourself.
+- **Always directly from the PSU (USB):** works without Afterburner.
+- **MSI Afterburner only:** PinGuard never queries the PSU itself.
+
+When PinGuard reads directly, the tooltip of a PSU alarm also names the reason the PSU gives:
+pin overcurrent, imbalance or above 18 A. The GPU power is not available then, because it comes
+from Afterburner. *Queries per second* (1, 2 or 5) applies to direct reading only.
+
+PinGuard only ever sends read requests to the PSU. It cannot change fan, protection or any other
+setting of the PSU.
+
+The first time PinGuard starts, it asks once which source to use. The connection dot's tooltip
+names the source currently in use.
+
 ### Event log
 
 PinGuard appends a line to `%APPDATA%\PinGuard\events.csv` for every new alarm: time, alarm type,
@@ -290,7 +318,8 @@ folder via right-click → *Event log*.
 
 Alarm types are `alarm1`, `alarm2`, `overcurrent` and `imbalance`. A lost connection is logged
 with its cause: `offline` (Afterburner not running), `stalled` (Afterburner not responding),
-`nopsu` (no PSU entries) or `novalues` (PSU entries without values). Versions up to 0.1.1 wrote
+`nopsu` (no PSU entries), `novalues` (PSU entries without values), `nodevice` (no PSU found on
+USB) or `noanswer` (PSU found, but not answering). Versions up to 0.1.1 wrote
 `nodata` for all of these.
 
 ### Language
@@ -301,10 +330,12 @@ via right-click → *Language*; it applies immediately.
 ## Command line
 
 ```
-pinguard.exe [--topmost] [--mock]
+pinguard.exe [--topmost] [--mock] [--source auto|hid|mahm]
 ```
 
 - `--topmost` starts the window always on top.
+- `--source` uses this data source for one run instead of the saved one: `auto`, `hid` (directly
+  from the PSU) or `mahm` (Afterburner). *Data source …* is greyed out for that run.
 - `--mock` shows simulated data (including overcurrent, imbalance and a short dropout) so you can
   try PinGuard without the hardware.
 

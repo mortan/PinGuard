@@ -13,11 +13,15 @@
 //! Skin `skin` (`classic`, `stealth`, `harness`, `radar`, `strip`; Standard
 //! und bei unbekanntem Wert `stealth`; fehlt der Schlüssel in einer
 //! vorhandenen INI (Version vor den Skins), bleibt es bei `classic`).
+//! Datenquelle `source` (`auto`, `hid`, `mahm`; Standard und bei unbekanntem
+//! Wert `auto`), Abfragen pro Sekunde beim direkten Lesen `hid_rate` (1, 2
+//! oder 5; Standard 2).
 //! Autostart steht nicht hier, sondern nur in der Registry.
 
 use crate::i18n::LangPref;
 use crate::model::{Config, ImbalanceMode, FAULTS, METRICS};
 use crate::render::Skin;
+use crate::source::{hid, SourceMode};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,12 +44,16 @@ pub struct Settings {
     /// Schließen (Knopf, Alt+F4, Taskleiste) blendet nur in den Infobereich
     /// aus; wirkt nur zusammen mit `tray` (Standard aus)
     pub close_to_tray: bool,
+    /// Datenquelle (Standard: automatisch)
+    pub source: SourceMode,
+    /// Abfragen pro Sekunde beim direkten Lesen (`hid::RATES`)
+    pub hid_rate: u8,
     pub config: Config,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { rect: None, topmost: false, minimal: false, skin: Skin::default(), lang: LangPref::Auto, event_log: true, tray: false, close_to_tray: false, config: Config::default() }
+        Settings { rect: None, topmost: false, minimal: false, skin: Skin::default(), lang: LangPref::Auto, event_log: true, tray: false, close_to_tray: false, source: SourceMode::Auto, hid_rate: hid::DEFAULT_RATE, config: Config::default() }
     }
 }
 
@@ -88,6 +96,16 @@ impl Settings {
                 "event_log" => s.event_log = v == "1",
                 "tray" => s.tray = v == "1",
                 "close_to_tray" => s.close_to_tray = v == "1",
+                "source" => {
+                    if let Some(m) = SourceMode::from_key(v) {
+                        s.source = m;
+                    }
+                }
+                "hid_rate" => {
+                    if let Some(r) = v.parse().ok().filter(|r| hid::RATES.contains(r)) {
+                        s.hid_rate = r;
+                    }
+                }
                 "lang" => {
                     if let Some(l) = LangPref::from_key(v) {
                         s.lang = l;
@@ -155,6 +173,10 @@ impl Settings {
         out += &format!("event_log={}\n", self.event_log as u8);
         out += "# Sprache: auto (nach Windows), de, en\n";
         out += &format!("lang={}\n", self.lang.key());
+        out += "# Datenquelle: auto (Afterburner, sonst direkt), hid (immer direkt per USB), mahm (nur Afterburner)\n";
+        out += &format!("source={}\n", self.source.key());
+        out += "# Abfragen pro Sekunde beim direkten Lesen: 1, 2 oder 5\n";
+        out += &format!("hid_rate={}\n", self.hid_rate);
         let l = &self.config.limits;
         out += "\n# Grenzwerte (A bzw. W)\n";
         out += &format!(
@@ -186,6 +208,11 @@ impl Settings {
         out
     }
 
+    /// Gibt es noch keine INI (erster Start)?
+    pub fn first_start() -> bool {
+        path().is_some_and(|p| !p.exists())
+    }
+
     pub fn load() -> Settings {
         path()
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -210,7 +237,7 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let mut s = Settings { rect: Some((-1700, 120, 660, 294)), topmost: true, minimal: true, skin: Skin::Radar, lang: LangPref::En, event_log: false, tray: true, close_to_tray: true, config: Config::default() };
+        let mut s = Settings { rect: Some((-1700, 120, 660, 294)), topmost: true, minimal: true, skin: Skin::Radar, lang: LangPref::En, event_log: false, tray: true, close_to_tray: true, source: SourceMode::Hid, hid_rate: 5, config: Config::default() };
         s.config.show[Metric::History as usize] = true;
         s.config.show[Metric::MeanLine as usize] = true;
         s.config.show[Metric::WarnLine as usize] = false;
@@ -261,6 +288,16 @@ mod tests {
         assert!(!s3.config.shows(Metric::WarnLine) && s3.config.shows(Metric::MeanLine));
         let s2 = Settings::parse("event_log=0\ntray=1\nshow_history=1");
         assert!(!s2.event_log && s2.tray && s2.config.shows(Metric::History));
+        // ohne `source` (ältere INI) und bei unbekanntem Wert: automatisch, 2 Hz
+        assert_eq!((s.source, s.hid_rate), (SourceMode::Auto, 2));
+        assert_eq!(Settings::parse("source=usb\nhid_rate=3").source, SourceMode::Auto);
+        assert_eq!(Settings::parse("source=usb\nhid_rate=3").hid_rate, 2);
+        assert_eq!(Settings::parse("source = mahm\nhid_rate=1").source, SourceMode::Mahm);
+        assert_eq!(Settings::parse("source=hid\nhid_rate=1").hid_rate, 1);
+        for m in crate::source::SOURCE_MODES {
+            let s = Settings { source: m, ..Settings::default() };
+            assert_eq!(Settings::parse(&s.serialize()).source, m);
+        }
         // ohne `lang` → automatisch, unbekannter Wert ebenso
         assert_eq!(s.lang, LangPref::Auto);
         assert_eq!(Settings::parse("lang=fr").lang, LangPref::Auto);

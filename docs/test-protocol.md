@@ -53,6 +53,13 @@ Rules:
 | A12 | Afterburner polling period above 10 s | One "not responding" after start, then stable | Scenario `slow`; Test `slow_polling_interval_extends_the_stale_window` |
 | A13 | Values frozen while the timestamp keeps running | Not detectable (known limit) | – |
 | A14 | USB link between PSU and mainboard unplugged | Open: depends on what the plugin publishes then | Manual 4.8 |
+| A15 | Direct reading: no supported PSU on USB | "PSU not found", retried every 2 s, log `nodevice` | Tests `missing_device_is_retried`, `unplugged_psu_is_gone_at_once`; Manual 4.12 |
+| A16 | Direct reading: PSU found but silent | Last values stay for two missed queries, then "PSU not answering", log `noanswer`; recovers by itself | Tests `single_misses_keep_the_last_values`, `silent_psu_is_reported_and_recovers` |
+| A17 | Direct reading: only the status query fails | Values continue, the last alarm status stays | Test `failed_status_query_keeps_the_last_status` |
+| A18 | Automatic: Afterburner stops or loses its PSU values | Direct reading takes over in the same query, nothing latched | Test `falls_back_without_a_gap_and_returns_after_five_seconds`; Manual 4.11 |
+| A19 | Automatic: Afterburner comes back | Back to Afterburner after 5 s of values; a shorter return does not switch; the PSU is not queried while Afterburner delivers | Tests `afterburner_first_and_psu_left_alone`, `a_short_return_of_afterburner_does_not_switch`; Manual 4.11 |
+| A20 | Automatic: neither source available | "PSU not found", or Afterburner's own notice if it runs without PSU values | Test `without_any_source` |
+| A21 | Only read commands leave PinGuard | No report outside handshake, `E0` and `C1` can be built | Test `only_whitelisted_reports` |
 
 ### B. Measured values
 
@@ -69,6 +76,7 @@ Rules:
 | B9 | Value hovering around the limit | One alarm, not a series | Scenario `flutter`; Tests `hysteresis_overcurrent`, `hysteresis_imbalance` |
 | B10 | Implausible values (negative, above full scale, NaN) | No crash, bars clipped | Scenario `extreme`; Tests `implausible_values`, `bars_clamp_and_missing_pin` |
 | B11 | Connector 2 comes into use or drops out | Layout switches cleanly | Scenario `dual`; Test `visible` |
+| B12 | Direct reading: values and trip reason of the PSU | Same values as Afterburner; the alarm tooltip names the reason | Tests `decodes_recorded_block`, `ocp_status_per_connector`, `linear11_vectors`, `trip_reason_is_remembered`; Manual 4.10 |
 
 ### C. Reaction to alarms
 
@@ -95,6 +103,8 @@ Rules:
 | D4 | Second instance | Manual 5.3 |
 | D5 | Long run | Manual 5.4 |
 | D6 | Resource budget | Part 6 |
+| D7 | Data source setting: missing or unknown `source`, `hid_rate` | Tests `roundtrip`, `old_ini_and_bad_values` |
+| D8 | First start without `pinguard.ini`; update from a version without `source` | Manual 5.5 |
 
 Not monitored and therefore not tested: 12 V undervoltage, PSU overtemperature and a stopped fan
 are displayed but raise no alarm.
@@ -188,6 +198,9 @@ With the normal PinGuard instance (no `--mahm-name`).
 | 4.8 | A14 | Only if easy to reach: with the PC idle, unplug the PSU's USB cable from the mainboard header. | Open. Note what PinGuard and Afterburner show; the expected notice is "No values from the PSU". | ☐ |
 | 4.9 | B1, B3 | Under GPU load, lower *Pin red* to 5 A, then *Imbalance* to 5 %; restore both. | OVERCURRENT with sound and the real pin values in the log; IMBALANCE; both end after restoring. | ☐ |
 | 4.10 | – | Under GPU load, compare with Afterburner's own graphs or MSI Center. | Pin currents, 12 V and power agree. | ☐ |
+| 4.11 | A18, A19 | *Data source* on *Automatic*. Close Afterburner, wait, start it again. | Values continue without a notice; the connection tooltip says USB, and Afterburner again about 5 s after it delivers. | ☐ |
+| 4.12 | A15 | *Data source* on *Always directly*, Afterburner closed. Only if easy to reach: unplug the PSU's USB cable, plug it in again. | "PSU not found"; values back within about 2 s. | ☐ |
+| 4.13 | – | Open *Data source …* in both languages, with Afterburner running and closed. | Status lines match; the warning shows only for *Always directly* while Afterburner delivers PSU values; nothing is cut off. | ☐ |
 
 ## 5. Environment
 
@@ -197,6 +210,7 @@ With the normal PinGuard instance (no `--mahm-name`).
 | 5.2 | D3 | Move PinGuard to the second monitor, close it, disconnect that monitor, start it. Move it between monitors with different scaling. | Window appears on a visible monitor; text stays sharp, layout intact. | ☐ |
 | 5.3 | D4 | Start `pinguard.exe` a second time. | The existing window comes to the front, no second window. | ☐ |
 | 5.4 | D5 | Leave PinGuard running for a day of normal use including gaming. | Memory and handle count in Task Manager are not climbing. | ☐ |
+| 5.5 | D8 | Start with an empty settings folder (`$env:APPDATA` redirected), once with and once without a source available. Then start with an INI that has no `source` line. | Welcome dialog with what was found, *Automatic* preselected; with nothing found the two checks and *Search again*; no dialog for the existing INI. | ☐ |
 
 ## 6. Resources
 
@@ -206,7 +220,8 @@ usage (Task Manager → Details, columns *GPU engine* and *Threads*).
 
 Reference (release build, live data, about 500 W GPU load): 14.2 MB working set, 3.0 MB private,
 0.03 % CPU, 4 threads, no GPU engine. After the first alarm sound: about +3 MB working set,
-+0.7 MB private, +4 threads.
++0.7 MB private, +4 threads. Direct reading at 2 queries per second (60 s, about 650 W PSU load):
+15.5 MB working set, 3.4 MB private, 0.05 % CPU, 4 threads.
 
 | Value | Measured | OK |
 |---|---|---|

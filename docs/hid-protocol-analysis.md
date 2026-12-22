@@ -5,6 +5,12 @@ PSU**, neither output nor feature reports. The only contact with the device was 
 of the HID capabilities through a handle with access right 0
 (`HidD_GetPreparsedData` / `HidP_GetCaps`). Nothing is transmitted in that case.
 
+**Update 2026-12-22:** the read-only measurement test has since been run; its results are in
+`docs/plan-data-sources.md`, section 6.1. They correct two points below: the 12 V voltage has
+exponent −6 (1/64 V), not −8, and register `0x20` (VIN) is not answered by the Ai1300TS.
+Section 6.2 there resolves the layouts left open below (`E1` is one byte per alarm, not a bit
+field; `0x42`; the `C1` block).
+
 Artifacts examined:
 
 | File | Version / SHA-256 | Role |

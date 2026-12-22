@@ -2,12 +2,13 @@
 
 PinGuard is a compact Windows desktop monitor for the 12V-2x6 (12VHPWR) connector and the PSU
 values of the **MSI MPG Ai1300TS PCIE5**. It reads MSI Afterburner's shared memory
-(`MAHMSharedMemory`, PSU plugin `PSU.dll`) read-only and shows per-pin currents, faults and metrics.
+(`MAHMSharedMemory`, PSU plugin `PSU.dll`) read-only, or the PSU itself over USB HID with read
+commands only, and shows per-pin currents, faults and metrics.
 It runs on a second monitor while gaming, so **minimal RAM/CPU/GPU usage is the top requirement**.
 
 Docs: `README.md` (English, user-facing only: features, controls, settings, resource usage),
-`docs/plan-data-sources.md` and `docs/hid-protocol-analysis.md` (planned direct HID / HWiNFO data
-sources), `docs/test-protocol.md` (failure catalog, simulator scenarios, manual checklist). INI keys
+`docs/plan-data-sources.md` and `docs/hid-protocol-analysis.md` (HID protocol, measurements on the
+real PSU, design of the source selection; HWiNFO source still only planned), `docs/test-protocol.md` (failure catalog, simulator scenarios, manual checklist). INI keys
 and defaults are defined in `src/settings.rs` and `src/model.rs`.
 
 Measured (release build, live data, game at ~500 W GPU load, 120 s): 14.2 MB working set, 3.0 MB
@@ -15,6 +16,8 @@ private, 0.03 % total CPU (16 logical CPUs), 4 threads, no GPU engine usage. The
 version used 43 MB WS, 74 MB private, 21 threads. The first alarm sound loads the audio stack (`PlaySoundW`, src/sound.rs): about +3 MB WS,
 +0.7 MB private and +4 threads until exit; nothing changes before an alarm sound has played.
 Re-measure after changes to drawing or polling.
+Direct reading (`--source hid`, 2 queries per second, 60 s, about 650 W PSU load): 15.5 MB working
+set, 3.4 MB private, 0.05 % CPU, 4 threads.
 
 Skins (release build, `--mock`, which redraws twice a second, 826 px wide at 144 DPI, 120 s, all
 five at once): classic 14.1 MB working set, 2.9 MB private, 0.045 % CPU; Stealth 15.5 / 3.1 /
@@ -39,8 +42,11 @@ cargo run --features sim -- --sim [SCENARIO]   # fake Afterburner (console), see
 
 - Windows only, MSVC toolchain. `build.rs` embeds `assets/pinguard.ico` by writing a `.res` file
   directly (no `rc.exe`, no extra crate). Regenerate the icon with `python assets/make_icon.py`.
-- Other flags: `--topmost`, `--mahm-name NAME` (read a different shared memory section, tests only;
-  such an instance runs next to the normal one).
+- Other flags: `--topmost`, `--source auto|hid|mahm` (data source for this run), `--mahm-name NAME`
+  (read a different shared memory section, tests only; such an instance runs next to the normal
+  one and never queries the real PSU unless `--source` says so).
+- `examples/hid_probe.rs` is the measurement tool for the real PSU (raw dumps, rate and collision
+  tests). It sends to the PSU, so run it only when the user asks for it.
 - Tests must not touch `%APPDATA%\PinGuard`, the registry or the notification area (temp dir only).
   This holds for a manually started test instance too: `--mahm-name` only changes the section and
   the single-instance name, the instance still reads the real `pinguard.ini` and writes simulated
@@ -87,11 +93,13 @@ src/
   i18n.rs          all visible texts (German/English), number format, language choice
   settings.rs      INI persistence (%APPDATA%\PinGuard\pinguard.ini)
   settings_dlg.rs  native Win32 settings dialog (in-memory template)
+  source_dlg.rs    dialog "Data source" and the one-time dialog at the first start
   tip.rs           custom tooltip popup
   tray.rs          tray icon (icons generated at runtime)
   events.rs        event log events.csv
   autostart.rs     HKCU\...\Run entry
-  source/          trait PsuSource; mahm.rs (Afterburner), mock.rs (fake data),
+  source/          trait PsuSource; mahm.rs (Afterburner), hid.rs (PSU over USB HID),
+                   auto.rs (Afterburner first, otherwise HID), mock.rs (fake data),
                    sim.rs (fake Afterburner section + scenarios, tests and feature `sim` only)
 ```
 
@@ -105,8 +113,13 @@ src/
   Handle `0xDEAD` signature and a frozen timestamp (10 s, or three Afterburner polling periods if
   that is longer) by reconnecting. A poll gap above 3 s (standby) restarts that window.
 - Snapshot values are `Option<f32>`; missing sources are normal.
-- Data access stays behind `PsuSource` so a direct HID source can replace Afterburner later.
-  Nothing may ever be sent to the PSU outside the whitelist in `docs/plan-data-sources.md`.
+- Data access stays behind `PsuSource`. Nothing may ever be sent to the PSU outside the whitelist
+  in `docs/plan-data-sources.md`: reports are built only by `hid::Cmd::report`, which knows the
+  handshake and the read registers `E0` and `C1`. There is no generic send function; a new
+  register needs a line in that document first.
+- The HID query runs in the window thread, so its timeouts stay short (`MUTEX_MS`, `WRITE_MS`,
+  `READ_MS` in `hid.rs`). In automatic mode the PSU is not queried while Afterburner delivers
+  PSU values.
 - Keep dependencies minimal (currently only the `windows` crate); release profile is size-optimized.
 
 - **Skins share everything but geometry and style.** A skin describes its areas in
@@ -121,7 +134,7 @@ src/
   use the language's decimal separator. The settings dialog accepts both `,` and `.`.
   Exception: the console output of the simulator (`sim.rs`) is for the tester, English only and
   not routed through `i18n.rs`.
-- The cause keys in `events.csv` (`offline`, `stalled`, `nopsu`, `novalues`, from
+- The cause keys in `events.csv` (`offline`, `stalled`, `nopsu`, `novalues`, `nodevice`, `noanswer`, from
   `Reading::cause_key`) are part of the file format. Do not rename them; a new cause gets a new key
   and a line in `README.md`.
 - New settings get an INI key with a default; invalid or missing values fall back to the default.

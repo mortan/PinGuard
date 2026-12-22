@@ -356,7 +356,12 @@ pub const SOURCE_NAMES: [&str; idx::COUNT] = [
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct PsuSnapshot {
     pub vals: [Option<f32>; idx::COUNT],
+    /// Ursache eines Netzteil-Alarms je Stecker, soweit die Quelle sie
+    /// kennt (nur der direkte Zugriff), mit den Werten der Firmware:
+    /// 0 = keine/unbekannt, 1 = Pin-Überstrom, 2 = Schieflast, 3 = über 18 A.
+    pub trip: [u8; CONNECTORS],
 }
+
 
 impl PsuSnapshot {
     pub fn get(&self, i: usize) -> Option<f32> {
@@ -656,6 +661,8 @@ pub enum Worst {
     Pin { conn: usize, pin: usize, amps: f32 },
     /// Höchste Schieflast in der Messart, die beim Auftreten galt
     Imbalance { value: f32, mode: ImbalanceMode },
+    /// Ursache, die das Netzteil zu seinem Alarm nennt (`PsuSnapshot::trip`)
+    Trip(u8),
 }
 
 /// Gedächtnis eines Alarms: letzte Auslösung, Dauer, schlimmster Wert.
@@ -737,6 +744,7 @@ impl Monitor {
         // Schlimmste Werte dieses Standes (für das Alarm-Gedächtnis)
         let mut worst_pin: Option<(usize, usize, f32)> = None;
         let mut worst_imb: Option<f32> = None;
+        let trip = snap.map_or([0; CONNECTORS], |s| s.trip);
         match snap {
             Some(s) if s.has_psu() => {
                 self.seen_data = true;
@@ -814,6 +822,14 @@ impl Monitor {
                                 Worst::Imbalance { value, mode: m0 } if *m0 == mode => *value = value.max(v),
                                 w => *w = Worst::Imbalance { value: v, mode },
                             }
+                        }
+                    }
+                    // Die Ursache bleibt stehen, auch wenn eine spätere
+                    // Abfrage sie nicht mehr nennt.
+                    Fault::Alarm1 | Fault::Alarm2 => {
+                        let code = trip[*f as usize - Fault::Alarm1 as usize];
+                        if code != 0 {
+                            m.worst = Worst::Trip(code);
                         }
                     }
                     _ => {}
@@ -898,6 +914,33 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Die Ursache eines Netzteil-Alarms (nur beim direkten Lesen bekannt)
+    /// bleibt im Gedächtnis, auch wenn eine spätere Abfrage sie nicht nennt.
+    #[test]
+    fn trip_reason_is_remembered() {
+        let cfg = Config::default();
+        let mut m = Monitor::default();
+        let ok = snap([5.0; 6], [0.0; 6]);
+        m.update(Some(&ok), &cfg);
+        assert_eq!(m.memo(Fault::Alarm1), None);
+        let mut tripped = ok;
+        tripped.vals[idx::ALARM0] = Some(1.0);
+        tripped.trip = [2, 0];
+        assert!(m.update(Some(&tripped), &cfg)[Fault::Alarm1 as usize]);
+        assert_eq!(m.memo(Fault::Alarm1).unwrap().worst, Worst::Trip(2));
+        // Alarm ohne Ursache (z. B. über Afterburner): nur Zeit und Dauer
+        tripped.trip = [0, 0];
+        tripped.vals[idx::ALARM0 + 1] = Some(1.0);
+        m.update(Some(&tripped), &cfg);
+        assert_eq!(m.memo(Fault::Alarm1).unwrap().worst, Worst::Trip(2));
+        assert_eq!(m.memo(Fault::Alarm2).unwrap().worst, Worst::None);
+        // gehalten nach dem Ende: Ursache bleibt bis zum Zurücksetzen
+        m.update(Some(&ok), &cfg);
+        assert_eq!(m.memo(Fault::Alarm1).unwrap().worst, Worst::Trip(2));
+        m.clear_faults();
+        assert_eq!(m.memo(Fault::Alarm1), None);
+    }
 
     fn snap(c1: [f32; 6], c2: [f32; 6]) -> PsuSnapshot {
         let mut s = PsuSnapshot::default();

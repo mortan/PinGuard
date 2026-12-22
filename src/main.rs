@@ -5,6 +5,7 @@
 //!   --mock       Fake-Daten statt Afterburner (--mock2: beide Stecker belegt)
 //!   --topmost    immer im Vordergrund (wird auch über das Kontextmenü gemerkt)
 //!   --minimized  minimiert starten (Autostart mit „Minimiert starten“)
+//!   --source M   Datenquelle für diesen Lauf: auto, hid oder mahm (sonst aus der INI)
 
 // Mit dem Feature `sim` (Test-Simulator, nicht im Release-Build) als
 // Konsolenprogramm, damit der Simulator ausgeben und Eingaben lesen kann.
@@ -19,6 +20,7 @@ mod settings;
 mod settings_dlg;
 mod sound;
 mod source;
+mod source_dlg;
 mod tip;
 mod tray;
 
@@ -26,7 +28,7 @@ use i18n::{Lang, LangPref};
 use model::Monitor;
 use render::{Renderer, Skin, View};
 use settings::Settings;
-use source::{mahm::MahmSource, mock::MockSource, PsuSource, Reading};
+use source::{auto::AutoSource, hid::HidSource, mahm::MahmSource, mock::MockSource, PsuSource, Reading, SourceMode};
 
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -61,6 +63,10 @@ const CMD_AUTOSTART: usize = 13;
 const CMD_MINIMAL: usize = 14;
 const CMD_AUTOSTART_MIN: usize = 15;
 const CMD_CLOSE_TRAY: usize = 16;
+const CMD_SOURCE: usize = 17;
+/// Dialog des ersten Starts; gepostet, damit er erst erscheint, wenn das
+/// Fenster steht und die Nachrichtenschleife läuft.
+const WM_WELCOME: u32 = WM_APP + 3;
 /// Wirklich beenden (Menü „Beenden“), unabhängig von „Schließen in den
 /// Infobereich“. Gepostet, damit das Fenster nicht mitten in `show_menu`
 /// zerstört wird (`App` wird in WM_DESTROY freigegeben).
@@ -87,9 +93,36 @@ struct App {
     /// Skin oder Ansicht wurden gewechselt, während das Fenster minimiert
     /// war: beim Wiederherstellen die Größe aus `settings.rect` übernehmen.
     resize_on_restore: bool,
+    /// Name der Afterburner-Section (abweichend nur in Testinstanzen)
+    mahm_name: String,
+    /// Die Quelle steht durch die Aufrufparameter fest (`--mock`,
+    /// `--source`, `--mahm-name`) und lässt sich nicht umstellen.
+    source_locked: bool,
+}
+
+/// Baut die Datenquelle für eine Betriebsart.
+fn build_source(mode: SourceMode, rate: u8, mahm_name: &str) -> Box<dyn PsuSource> {
+    match mode {
+        SourceMode::Auto => Box::new(AutoSource::new(MahmSource::new(mahm_name), HidSource::new(rate))),
+        SourceMode::Hid => Box::new(HidSource::new(rate)),
+        SourceMode::Mahm => Box::new(MahmSource::new(mahm_name)),
+    }
 }
 
 impl App {
+    /// Quelle und Rate übernehmen, speichern und sofort damit abfragen.
+    fn set_source(&mut self, hwnd: HWND, mode: SourceMode, rate: u8) {
+        self.settings.source = mode;
+        self.settings.hid_rate = rate;
+        self.save_rect(hwnd);
+        self.settings.save();
+        self.source = build_source(mode, rate, &self.mahm_name);
+        unsafe {
+            SetTimer(hwnd, TIMER_ID, self.source.period_ms(), None);
+        }
+        self.tick(hwnd);
+    }
+
     fn tick(&mut self, hwnd: HWND) {
         let r = self.source.poll();
         let changed = r != self.reading;
@@ -513,6 +546,8 @@ unsafe fn show_menu(hwnd: HWND, app: &mut App, mut pt: POINT) {
     append(menu, MF_STRING, CMD_RESET_PEAKS, tx.menu_reset_peaks);
     append(menu, MF_STRING, CMD_RESET_FAULTS, tx.menu_reset_faults);
     append(menu, MF_STRING, CMD_SETTINGS, tx.menu_settings);
+    let src_flags = if app.source_locked { MF_GRAYED } else { MF_ENABLED };
+    append(menu, MF_STRING | src_flags, CMD_SOURCE, tx.menu_source);
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let min_on = if app.settings.minimal { MF_CHECKED } else { MF_UNCHECKED };
     append(menu, MF_STRING | min_on, CMD_MINIMAL, tx.menu_minimal);
@@ -598,6 +633,11 @@ unsafe fn show_menu(hwnd: HWND, app: &mut App, mut pt: POINT) {
                 // aber keinen Ton für bereits bestehende Zustände.
                 app.update_monitor();
                 app.invalidate(hwnd);
+            }
+        }
+        CMD_SOURCE => {
+            if let Some((mode, rate)) = source_dlg::edit(hwnd, app.settings.source, app.settings.hid_rate, &app.mahm_name) {
+                app.set_source(hwnd, mode, rate);
             }
         }
         CMD_EXIT => {
@@ -863,6 +903,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 app.exit(hwnd);
                 LRESULT(0)
             }
+            WM_WELCOME => {
+                let mode = source_dlg::welcome(hwnd, &app.mahm_name);
+                // Speichert auch bei „automatisch“: die INI gibt es danach,
+                // der Dialog erscheint kein zweites Mal.
+                app.set_source(hwnd, mode, app.settings.hid_rate);
+                LRESULT(0)
+            }
             WM_DESTROY => {
                 let _ = KillTimer(hwnd, TIMER_ID);
                 app.tray.remove();
@@ -915,14 +962,21 @@ fn main() -> Result<()> {
             return Ok(());
         }
 
+        let first_start = Settings::first_start();
         let mut settings = Settings::load();
         apply_lang(settings.lang);
         if has("--topmost") {
             settings.topmost = true;
         }
-        let source: Box<dyn PsuSource> = if has("--mock") || has("--mock2") { Box::new(MockSource::new(has("--mock2"))) } else {
-            Box::new(MahmSource::new(mahm_name.map_or(MahmSource::DEFAULT_NAME, |s| s.as_str())))
-        };
+        // Quelle: `--source` vor der INI; eine Testinstanz (`--mahm-name`)
+        // liest ohne ausdrückliche Angabe nur ihre simulierte Section und
+        // fragt nie das echte Netzteil ab.
+        let mock = has("--mock") || has("--mock2");
+        let arg_mode = args.iter().position(|a| a == "--source").and_then(|i| args.get(i + 1)).and_then(|m| SourceMode::from_key(m));
+        let mode = arg_mode.unwrap_or(if mahm_name.is_some() { SourceMode::Mahm } else { settings.source });
+        let source_locked = mock || arg_mode.is_some() || mahm_name.is_some();
+        let mahm_name = mahm_name.map_or(MahmSource::DEFAULT_NAME, |s| s.as_str()).to_string();
+        let source: Box<dyn PsuSource> = if mock { Box::new(MockSource::new(has("--mock2"))) } else { build_source(mode, settings.hid_rate, &mahm_name) };
         let period = source.period_ms();
         let Some(mut renderer) = Renderer::new() else { return Ok(()) };
         renderer.minimal = settings.minimal;
@@ -979,6 +1033,8 @@ fn main() -> Result<()> {
             tip_region: None,
             tip_base: (0.0, 0.0),
             resize_on_restore: false,
+            mahm_name,
+            source_locked,
         });
         app.renderer.set_dpi(GetDpiForWindow(hwnd));
         app.update_monitor();
@@ -1002,6 +1058,10 @@ fn main() -> Result<()> {
         // aus der Taskleiste aus.
         let show = if has(autostart::ARG_MINIMIZED) { SW_SHOWMINNOACTIVE } else { SW_SHOWNOACTIVATE };
         let _ = ShowWindow(hwnd, show);
+        // Erster Start (noch keine INI): einmal nach der Datenquelle fragen.
+        if first_start && !source_locked && !has(autostart::ARG_MINIMIZED) {
+            let _ = PostMessageW(hwnd, WM_WELCOME, WPARAM(0), LPARAM(0));
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

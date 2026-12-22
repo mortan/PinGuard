@@ -4,7 +4,7 @@
 //! maschinenlesbar bleibt. Schreibfehler werden still ignoriert.
 //!
 //! Spalte `alarm`: `Fault::key`; bei „keine Daten“ steht stattdessen die
-//! Ursache (`offline`, `stalled`, `nopsu`, `novalues`).
+//! Ursache (`offline`, `stalled`, `nopsu`, `novalues`, `nodevice`, `noanswer`).
 //!
 //! Größe: Überschreitet die Datei `MAX_BYTES`, wird sie einmal in
 //! `events.old.csv` umbenannt (eine ältere wird dabei ersetzt) und neu
@@ -112,7 +112,7 @@ mod tests {
         assert_eq!(l.split(';').count(), h.split(';').count());
         // ohne Daten: nur Zeit und Ursache
         use crate::source::Reading;
-        for (r, key) in [(Reading::Offline, "offline"), (Reading::Stalled, "stalled"), (Reading::NoPsu, "nopsu"), (Reading::NoValues, "novalues")] {
+        for (r, key) in [(Reading::Offline, "offline"), (Reading::Stalled, "stalled"), (Reading::NoPsu, "nopsu"), (Reading::NoValues, "novalues"), (Reading::NoDevice, "nodevice"), (Reading::NoAnswer, "noanswer")] {
             assert_eq!(line(&at, Fault::NoData, r.cause_key(), None), format!("2026-11-12T14:32:05;{key}{}", ";".repeat(14)));
         }
         // Ursache unbekannt (Quelle liefert Daten ohne PSU-Werte)

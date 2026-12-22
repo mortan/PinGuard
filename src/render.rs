@@ -451,6 +451,7 @@ fn memo_text(v: &View, f: Fault) -> Option<String> {
             ImbalanceMode::Amps => format!("{} A", fixed(value, 2)),
             ImbalanceMode::Percent => format!("{} %", fixed(value, 0)),
         })),
+        Worst::Trip(code) => Some(i18n::trip_reason(code)),
     };
     Some(i18n::memo_line(&m.at.hhmm(), worst.as_deref(), m.duration_s(st.active, v.now_ms)))
 }
@@ -661,6 +662,8 @@ pub fn tray_tip(v: &View) -> String {
         Reading::NoValues => s += t().no_values,
         Reading::Offline => s += &i18n::not_running(v.source_name),
         Reading::Stalled => s += &i18n::not_responding(v.source_name),
+        Reading::NoDevice => s += t().no_device,
+        Reading::NoAnswer => s += t().no_answer,
     }
     let active: Vec<&str> = FAULTS.iter().filter(|f| **f != Fault::NoData && v.monitor.fault(**f).active).map(|f| t().chips[*f as usize]).collect();
     if !active.is_empty() {
@@ -689,6 +692,8 @@ fn nodata_text(v: &View) -> Option<(String, &'static str)> {
         Reading::Stalled => Some((i18n::not_responding(v.source_name), t().frozen)),
         Reading::NoPsu => Some((t().no_psu.to_string(), t().enable_plugin)),
         Reading::NoValues => Some((t().no_values.to_string(), t().check_psu)),
+        Reading::NoDevice => Some((t().no_device.to_string(), t().check_usb)),
+        Reading::NoAnswer => Some((t().no_answer.to_string(), t().check_psu)),
     }
 }
 

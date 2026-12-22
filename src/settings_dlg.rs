@@ -13,12 +13,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 // Fensterstile der Standard-Steuerelemente (Werte aus WinUser.h).
-const BS_PUSHBUTTON: u32 = 0x0;
-const BS_DEFPUSHBUTTON: u32 = 0x1;
+pub(crate) const BS_PUSHBUTTON: u32 = 0x0;
+pub(crate) const BS_DEFPUSHBUTTON: u32 = 0x1;
 const BS_AUTOCHECKBOX: u32 = 0x3;
 const BS_GROUPBOX: u32 = 0x7;
 const ES_AUTOHSCROLL: u32 = 0x80;
-const SS_LEFT: u32 = 0x0;
+pub(crate) const SS_LEFT: u32 = 0x0;
 const SS_CENTER: u32 = 0x1;
 const DS_SETFONT: u32 = 0x40;
 const DS_MODALFRAME: u32 = 0x80;
@@ -26,10 +26,10 @@ const DS_FIXEDSYS: u32 = 0x8;
 const DS_CENTER: u32 = 0x800;
 const EM_SETSEL: u32 = 0xB1;
 
-const CBS_DROPDOWNLIST: u32 = 0x3;
-const CB_ADDSTRING: u32 = 0x143;
-const CB_GETCURSEL: u32 = 0x147;
-const CB_SETCURSEL: u32 = 0x14E;
+pub(crate) const CBS_DROPDOWNLIST: u32 = 0x3;
+pub(crate) const CB_ADDSTRING: u32 = 0x143;
+pub(crate) const CB_GETCURSEL: u32 = 0x147;
+pub(crate) const CB_SETCURSEL: u32 = 0x14E;
 const CBN_SELCHANGE: u32 = 1;
 
 const ID_LIMIT0: i32 = 100; // Eingabefelder in `field`-Reihenfolge
@@ -59,7 +59,7 @@ const LIMIT_ROWS: [(&str, Option<usize>); 8] = [
 const MODES: [ImbalanceMode; 2] = [ImbalanceMode::Amps, ImbalanceMode::Percent];
 const COL_X: [i32; 4] = [130, 160, 190, 220];
 
-fn wide(s: &str) -> Vec<u16> {
+pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -71,18 +71,19 @@ fn alarm_bits(a: &AlarmCfg) -> [bool; 4] {
     [a.enabled, a.latch, a.sound, a.show]
 }
 
-/// Speichervorlage: DLGTEMPLATE ohne Elemente, mit Titel und Dialogschrift.
-fn template() -> Vec<u32> {
+/// Speichervorlage: DLGTEMPLATE ohne Elemente, mit Titel und Dialogschrift
+/// (Breite und Höhe in Dialogeinheiten).
+pub(crate) fn template(title: &str, w: i16, h: i16) -> Vec<u32> {
     let style = WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | DS_MODALFRAME | DS_SETFONT | DS_FIXEDSYS | DS_CENTER;
     let mut t: Vec<u16> = Vec::new();
     t.extend_from_slice(&[style as u16, (style >> 16) as u16, 0, 0]); // style, exStyle
     t.push(0); // cdit
-    for v in [0i16, 0, DLG_W, DLG_H] {
+    for v in [0i16, 0, w, h] {
         t.push(v as u16);
     }
     t.push(0); // kein Menü
     t.push(0); // Standard-Dialogklasse
-    t.extend(wide(crate::i18n::t().dlg_title));
+    t.extend(wide(title));
     t.push(9); // Schriftgröße (pt)
     t.extend(wide("MS Shell Dlg")); // mit DS_FIXEDSYS → Segoe UI
     // DWORD-ausgerichtet ablegen
@@ -99,7 +100,7 @@ struct Ctx {
 
 /// Legt ein Steuerelement an; die Parameter entsprechen `CreateWindowExW`.
 #[allow(clippy::too_many_arguments)]
-unsafe fn ctl(dlg: HWND, font: HFONT, class: PCWSTR, text: &str, style: u32, x: i32, y: i32, cx: i32, cy: i32, id: i32) -> HWND {
+pub(crate) unsafe fn ctl(dlg: HWND, font: HFONT, class: PCWSTR, text: &str, style: u32, x: i32, y: i32, cx: i32, cy: i32, id: i32) -> HWND {
     let mut r = RECT { left: x, top: y, right: x + cx, bottom: y + cy };
     let _ = MapDialogRect(dlg, &mut r);
     let ex = if class == w!("EDIT") { WS_EX_CLIENTEDGE } else { WINDOW_EX_STYLE(0) };
@@ -134,11 +135,11 @@ unsafe fn get_text(dlg: HWND, id: i32) -> String {
     String::from_utf16_lossy(&buf[..n])
 }
 
-unsafe fn set_check(dlg: HWND, id: i32, on: bool) {
+pub(crate) unsafe fn set_check(dlg: HWND, id: i32, on: bool) {
     SendDlgItemMessageW(dlg, id, BM_SETCHECK, WPARAM(on as usize), LPARAM(0));
 }
 
-unsafe fn get_check(dlg: HWND, id: i32) -> bool {
+pub(crate) unsafe fn get_check(dlg: HWND, id: i32) -> bool {
     SendDlgItemMessageW(dlg, id, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1
 }
 
@@ -371,7 +372,7 @@ unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 /// Zeigt den Dialog modal über `owner`. Liefert die neue Konfiguration bei OK.
 pub fn edit(owner: HWND, cfg: Config) -> Option<Config> {
-    let tpl = template();
+    let tpl = template(t().dlg_title, DLG_W, DLG_H);
     let mut ctx = Ctx { cfg, font: HFONT::default() };
     let r = unsafe {
         DialogBoxIndirectParamW(

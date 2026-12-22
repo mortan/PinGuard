@@ -216,6 +216,35 @@ pub struct Texts {
     pub err_imb_pct: &'static str,
     pub err_min_load: &'static str,
     pub err_rated_w: &'static str,
+
+    // Datenquelle: Menü, Meldungen, Dialog und Erststart
+    pub menu_source: &'static str,
+    pub no_device: &'static str,
+    pub check_usb: &'static str,
+    pub no_answer: &'static str,
+    /// Abschaltursachen des Netzteils (`PsuSnapshot::trip` 1 bis 3)
+    pub trips: [&'static str; 3],
+    pub src_title: &'static str,
+    pub src_welcome_title: &'static str,
+    pub src_welcome_intro: &'static str,
+    pub src_psu: &'static str,
+    pub src_ab: &'static str,
+    pub src_not_found: &'static str,
+    /// Afterburner: liefert PSU-Werte, läuft ohne, läuft nicht
+    pub src_ab_states: [&'static str; 3],
+    /// In der Reihenfolge von `SOURCE_MODES`
+    pub src_modes: [&'static str; 3],
+    pub src_mode_notes: [&'static str; 3],
+    pub src_rate: &'static str,
+    pub src_readonly: &'static str,
+    pub src_warn: &'static str,
+    pub src_later: &'static str,
+    pub src_start: &'static str,
+    pub src_check: &'static str,
+    pub src_checks: &'static str,
+    pub src_searching: &'static str,
+    pub src_retry: &'static str,
+    pub src_close: &'static str,
 }
 
 static DE: Texts = Texts {
@@ -327,6 +356,35 @@ static DE: Texts = Texts {
     err_imb_pct: "Schieflast-Grenze muss zwischen 1 und 500 % liegen.",
     err_min_load: "Mindestlast muss zwischen 0 und 300 A liegen.",
     err_rated_w: "Nennleistung muss zwischen 50 und 2000 W liegen.",
+
+    menu_source: "Datenquelle …",
+    no_device: "Netzteil nicht gefunden",
+    check_usb: "USB-Kabel prüfen oder Afterburner starten",
+    no_answer: "Netzteil antwortet nicht",
+    trips: ["Pin-Überstrom", "Schieflast", "über 18 A"],
+    src_title: "PinGuard – Datenquelle",
+    src_welcome_title: "Willkommen bei PinGuard",
+    src_welcome_intro: "Woher soll PinGuard die Werte nehmen?",
+    src_psu: "Netzteil am USB:",
+    src_ab: "MSI Afterburner:",
+    src_not_found: "nicht gefunden",
+    src_ab_states: ["läuft, liefert PSU-Werte", "läuft, ohne PSU-Werte", "läuft nicht"],
+    src_modes: ["Automatisch (empfohlen)", "Immer direkt vom Netzteil (USB)", "Nur MSI Afterburner"],
+    src_mode_notes: [
+        "Afterburner, solange es PSU-Werte liefert. Sonst direkt vom Netzteil.",
+        "Zeigt zusätzlich die Ursache einer Abschaltung. Braucht kein Afterburner.",
+        "Wie bisher. PinGuard fragt das Netzteil nie selbst ab.",
+    ],
+    src_rate: "Abfragen pro Sekunde (direkt):",
+    src_readonly: "PinGuard liest nur. Einstellungen des Netzteils werden nie verändert.",
+    src_warn: "Afterburner fragt das Netzteil gerade ebenfalls ab. Im Test lief beides zugleich störungsfrei. Friert Afterburners Überwachung doch einmal ein, Afterburner neu starten.",
+    src_later: "Später änderbar über Rechtsklick → Datenquelle …",
+    src_start: "Starten",
+    src_check: "Bitte prüfen:",
+    src_checks: "1. Das USB-Kabel vom Netzteil steckt an einem internen USB-2.0-Anschluss des Mainboards.\n2. Unterstützte Modelle: MPG Ai1300TS und MPG Ai1600TS.",
+    src_searching: "PinGuard sucht im Hintergrund weiter und zeigt die Werte, sobald eine Quelle da ist.",
+    src_retry: "Erneut suchen",
+    src_close: "Schließen",
 };
 
 static EN: Texts = Texts {
@@ -438,6 +496,35 @@ static EN: Texts = Texts {
     err_imb_pct: "Imbalance limit must be between 1 and 500 %.",
     err_min_load: "Minimum load must be between 0 and 300 A.",
     err_rated_w: "Rated power must be between 50 and 2000 W.",
+
+    menu_source: "Data source …",
+    no_device: "PSU not found",
+    check_usb: "Check the USB cable or start Afterburner",
+    no_answer: "PSU not answering",
+    trips: ["pin overcurrent", "imbalance", "above 18 A"],
+    src_title: "PinGuard – Data source",
+    src_welcome_title: "Welcome to PinGuard",
+    src_welcome_intro: "Where should PinGuard get its values from?",
+    src_psu: "PSU on USB:",
+    src_ab: "MSI Afterburner:",
+    src_not_found: "not found",
+    src_ab_states: ["running, delivers PSU values", "running, no PSU values", "not running"],
+    src_modes: ["Automatic (recommended)", "Always directly from the PSU (USB)", "MSI Afterburner only"],
+    src_mode_notes: [
+        "Afterburner while it delivers PSU values, otherwise directly from the PSU.",
+        "Also shows why the PSU tripped. Does not need Afterburner.",
+        "As before. PinGuard never queries the PSU itself.",
+    ],
+    src_rate: "Queries per second (direct):",
+    src_readonly: "PinGuard only reads. PSU settings are never changed.",
+    src_warn: "Afterburner is querying the PSU as well right now. Both at once ran without trouble in testing. If Afterburner's monitoring ever freezes, restart Afterburner.",
+    src_later: "Change it later via right-click → Data source …",
+    src_start: "Start",
+    src_check: "Please check:",
+    src_checks: "1. The USB cable from the PSU is plugged into an internal USB 2.0 header of the mainboard.\n2. Supported models: MPG Ai1300TS and MPG Ai1600TS.",
+    src_searching: "PinGuard keeps searching in the background and shows the values as soon as a source is there.",
+    src_retry: "Search again",
+    src_close: "Close",
 };
 
 // ---------------------------------------------------------------- Texte mit Platzhaltern
@@ -458,6 +545,12 @@ pub fn not_running(source: &str) -> String {
 /// Hinweis, wenn die Datenquelle läuft, aber keine neuen Werte mehr liefert.
 pub fn not_responding(source: &str) -> String {
     pick(format!("{source} reagiert nicht"), format!("{source} not responding"))
+}
+
+/// Ursache eines Netzteil-Alarms (`PsuSnapshot::trip`), wie sie das Netzteil nennt.
+pub fn trip_reason(code: u8) -> String {
+    let what = t().trips.get(code.wrapping_sub(1) as usize).map_or_else(|| code.to_string(), |s| s.to_string());
+    pick(format!("Ursache: {what}"), format!("reason: {what}"))
 }
 
 /// Statuszeile: Netzteil-Alarm von Stecker `n` (1-basiert).
@@ -712,7 +805,7 @@ mod tests {
         assert_eq!(not_running("Afterburner"), "Afterburner not running");
         assert_eq!(not_responding("Afterburner"), "Afterburner not responding");
         // Englische Tabelle ohne Umlaute/ß (Hinweis auf vergessene Übersetzung)
-        let all = [EN.chips.as_slice(), EN.limit_rows.as_slice(), EN.fault_titles.as_slice(), EN.metric_titles.as_slice()].concat();
+        let all = [EN.chips.as_slice(), EN.limit_rows.as_slice(), EN.fault_titles.as_slice(), EN.metric_titles.as_slice(), EN.trips.as_slice(), EN.src_modes.as_slice(), EN.src_mode_notes.as_slice(), EN.src_ab_states.as_slice(), &[EN.src_warn, EN.src_checks, EN.src_searching, EN.no_device, EN.check_usb]].concat();
         assert!(all.iter().all(|s| !s.contains(['ä', 'ö', 'ü', 'Ä', 'Ö', 'Ü', 'ß'])));
     }
 }
