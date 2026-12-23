@@ -247,4 +247,4 @@ Reference (release build, live data, about 500 W GPU load): 14.2 MB working set,
 
 | Date | Version | Tester | Failed items |
 |---|---|---|---|
-| | | | |
+| 2026-12-23 | 0.3.0 | automated run | None in part 2 (window and event log of all scenarios; all skins with `multi`, `dual`, `missing-pin`, full and minimal view, English) and part 6 (simulator only, 60 s: 11.7 MB working set, 2.8 MB private, 2 threads, no GPU engine; 1.9 to 5.0 ms CPU per second with `--mock`, depending on the skin). Not run: sound, tray icon and tooltips in part 2, parts 3 to 5, live figures of part 6 |

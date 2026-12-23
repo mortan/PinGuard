@@ -4,7 +4,7 @@ All notable changes to PinGuard. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-23
 
 Three changes you will notice first: the alarm sound repeats until you acknowledge it, imbalance
 plays a sound by default (new installations), and *Automatic* reads the PSU directly when
@@ -122,5 +122,6 @@ Afterburner delivers incomplete pin values.
 - The *ALARM C1* field is hidden when only connector 2 carries current, as *ALARM C2* already
   was for connector 2. An active or latched alarm of an unused connector still shows.
 
+[0.3.0]: https://github.com/mortan/PinGuard/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/mortan/PinGuard/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/mortan/PinGuard/compare/v0.1.1...v0.2.0
